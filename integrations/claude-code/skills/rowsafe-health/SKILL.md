@@ -1,37 +1,30 @@
 ---
 name: rowsafe-health
-description: Use when the user asks whether a PostgreSQL database is healthy, why it is slow, which queries take the most time, what is running or stuck right now, which tables or indexes are bloated or unused, or how its settings should be tuned. Works with or without a Rowsafe account, on a connection string (or DATABASE_URL), with the rowsafe CLI.
+description: Use when the user asks about the health, performance, backups, restore tests, alerts or settings of a database connected to Rowsafe. Reads database status through Rowsafe's hosted MCP tools after OAuth sign-in.
 ---
 
 # Database health with Rowsafe
 
-The `rowsafe` CLI checks a PostgreSQL database and says what to fix, in plain language. It needs no Rowsafe account: give it a connection string. Reads are read-only, with short timeouts, and nothing is sent to Rowsafe.
+Use the tools from the Rowsafe MCP connection for the organization the user selected at sign-in. A Rowsafe account and a connected database are required. If the connection is missing, ask the user to connect Rowsafe through Claude's MCP connection settings.
 
-## Which database
+## Identify the database
 
-- Logged in to Rowsafe (`rowsafe whoami` succeeds) and the project names its database (`.rowsafe.json` or `ROWSAFE_DATABASE`): use `rowsafe pulse` and the commands below without a connection string, or the MCP tools (`database_health`, ...).
-- Otherwise, pass the connection string the app uses, e.g. `DATABASE_URL` from `.env`: `rowsafe pulse "postgres://..."`. When not logged in, the CLI also reads `DATABASE_URL` from the environment. Passwords can also come from `PGPASSWORD` or `~/.pgpass`. Never print a password back to the user.
-- Without an account, only PostgreSQL works. If it is another engine, say so.
+Use the database the user explicitly named. Otherwise call `list_databases` and ask which database they mean when there is more than one plausible match. For a question about the whole organization, start with `fleet_health`. If no database is connected, explain that the user must connect one in the Rowsafe dashboard before health information is available.
 
-## Commands
+## Inspect the relevant evidence
 
-Add `--json` when you read the output yourself.
+Choose the tools that answer the user's question:
 
-- `rowsafe pulse CONN`: health score 0-100 and findings, each with what to do. Exit status 3 below 70.
-- `rowsafe insights CONN`: largest tables, unused and duplicate indexes, bloat, vacuum.
-- `rowsafe top CONN`: the queries that took the most time (needs `pg_stat_statements`).
-- `rowsafe activity CONN`: queries running, or idle in a transaction, for over a minute.
-- `rowsafe settings CONN`: the settings that matter. `rowsafe tune CONN --memory 16GB --cpus 4 --workload web` suggests settings that suit the server (Rowsafe can't see another server's memory over a connection: ask the user).
-- `rowsafe help local` lists them all.
+- Overall condition and alerts: `database_health`, `fleet_health`, `list_alerts`.
+- Slow queries or blocked sessions: `query_trends`, `live_activity`, `database_metrics`.
+- Tables, indexes and capacity: `database_insights`, `recommendations`, `disk_forecast`.
+- Configuration and protection: `database_settings`, `security_status`, `updates_status`.
+- Backups and recoverability: `safety_check`, `list_backups`, `list_drills`, `rewind_window`.
 
-## Fixes
+Report what the returned evidence establishes, including its timestamp and any missing or stale observations. Explain findings in plain language, most consequential first. A successful backup and a successful restore test are separate facts; do not claim one establishes the other.
 
-`rowsafe fix CONN` lists what pulse can fix (clean up tables, end a stuck session, drop an unused or duplicate index, tune settings). A fix changes production: tell the user what it does and get a clear yes in chat first, then run `rowsafe fix CONN NUMBER --yes`. `rowsafe tune CONN ... --yes` applies settings with `ALTER SYSTEM` and a reload (nothing restarts); same rule. Never run either just because a finding exists.
+## Requested fixes
 
-## What it can't do without an account
+A finding alone does not authorize a change. If the user requests a fix, use the available Rowsafe tool's description and inputs to explain its effect. Confirm a disruptive, destructive or paid operation with the user before calling it. Follow the `rowsafe-safety` workflow for a risky database change.
 
-There are no backups, restore points (Marks) or restore tests without the Rowsafe agent on the database server. Before a destructive change on a database that isn't in Rowsafe, tell the user it can't be undone with Rowsafe. If they want that safety net, Rowsafe's agent runs on their own server and backs up to their own bucket: https://rowsafe.sh (then the `rowsafe-safety` skill applies).
-
-## Installing the CLI
-
-If `rowsafe` isn't installed, ask the user first, then: `curl -fsSL https://rowsafe.sh/cli | sh` on macOS and Linux (no sudo). On Windows, download `rowsafe-windows-amd64.exe` (or `-arm64.exe`) from https://github.com/rowsafe/rowsafe/releases/latest and run it as `rowsafe.exe`.
+Use only the changes exposed by the connected MCP tools. If permissions or a tool are missing, explain the limitation and point the user to the Rowsafe dashboard. Follow asynchronous work with the returned task identifier and `get_task`; report success only when the result confirms it.
