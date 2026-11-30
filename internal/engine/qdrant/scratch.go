@@ -157,22 +157,38 @@ func randomKey() (string, error) {
 }
 
 // writeConfig writes the temporary server's settings.
+//
+// Qdrant's Debian package (the one --install-qdrant installs on Intel and
+// AMD servers) is built to also read /etc/qdrant/config.yaml, the
+// production server's settings, beneath the file given with --config-path,
+// and there's no way to turn that off. So every setting from there that
+// would change how the temporary server listens, who can reach it, or where
+// it writes is set here again: with production's enable_tls: true it spoke
+// HTTPS (with production's certificate) to an agent asking in plain HTTP,
+// and every Proof on such a server failed.
 func (s scratch) writeConfig(st scratchState) error {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Rowsafe: a temporary Qdrant for a restore test, a Rewind copy or a rewind in place.\n")
+	fmt.Fprintf(&b, "# Qdrant's Debian package reads /etc/qdrant/config.yaml too: what matters from there is set again here.\n")
 	fmt.Fprintf(&b, "log_level: WARN\ntelemetry_disabled: true\n")
+	fmt.Fprintf(&b, "logger:\n  on_disk:\n    enabled: false\n")
 	// No temp_path: Qdrant 1.19 can't start from a storage snapshot with
 	// one set (it unpacks into it and fails); its default is inside the
 	// storage folder anyway.
-	fmt.Fprintf(&b, "storage:\n  storage_path: %q\n  snapshots_path: %q\n",
+	fmt.Fprintf(&b, "storage:\n  storage_path: %q\n  snapshots_path: %q\n  temp_path: null\n",
 		s.storageDir(), filepath.Join(s.Dir, "snapshots"))
+	fmt.Fprintf(&b, "  snapshots_config:\n    snapshots_storage: local\n")
 	fmt.Fprintf(&b, "  performance:\n    max_search_threads: 1\n    optimizer_cpu_budget: 1\n")
 	if st.Version >= 1_19_00 {
 		fmt.Fprintf(&b, "  low_memory_mode: no_populate\n")
 	}
-	fmt.Fprintf(&b, "service:\n  host: 127.0.0.1\n  http_port: %d\n  grpc_port: null\n  enable_cors: false\n", st.HTTPPort)
-	fmt.Fprintf(&b, "  max_workers: 1\n  enable_static_content: false\n  api_key: %q\n", st.Key)
+	fmt.Fprintf(&b, "service:\n  host: 127.0.0.1\n  http_port: %d\n  grpc_port: null\n  metrics_port: null\n", st.HTTPPort)
+	fmt.Fprintf(&b, "  enable_tls: false\n  verify_https_client_certificate: false\n  enable_cors: false\n")
+	fmt.Fprintf(&b, "  max_workers: 1\n  enable_static_content: false\n  static_content_dir: null\n")
+	fmt.Fprintf(&b, "  enable_snapshot_url_recovery: false\n  jwt_rbac: false\n")
+	fmt.Fprintf(&b, "  api_key: %q\n  alt_api_key: null\n  read_only_api_key: null\n", st.Key)
 	fmt.Fprintf(&b, "cluster:\n  enabled: false\n")
+	fmt.Fprintf(&b, "tls: null\naudit: null\ninference: null\n")
 	return os.WriteFile(s.configFile(), []byte(b.String()), 0o600)
 }
 
