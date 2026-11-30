@@ -23,7 +23,9 @@ cp -R "$src/assets" "$pkg/"
 # The directory matches the server by key and URL only (the draft it created
 # has no Codex-only settings such as tool_timeout_sec).
 jq --indent 2 '{mcpServers: (.mcpServers | map_values({url}))}' "$src/.mcp.json" >"$pkg/.mcp.json"
-jq --indent 2 'del(.hooks, .skills)' "$src/.codex-plugin/plugin.json" >"$pkg/.codex-plugin/plugin.json"
+# The published package contains hosted MCP tools, so its description must not
+# advertise the local skills and command hook kept in the source integration.
+jq --indent 2 '.description = .interface.longDescription | del(.hooks, .skills)' "$src/.codex-plugin/plugin.json" >"$pkg/.codex-plugin/plugin.json"
 
 # The directory takes exactly one remote MCP server with no headers.
 jq -e '(.mcpServers | length) == 1 and ([.mcpServers[] | select(.headers)] | length) == 0' \

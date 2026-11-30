@@ -1,6 +1,6 @@
 {
   "name": "rowsafe",
-  "version": "0.4.7",
+  "version": "0.4.9",
   "description": "Database safety net for AI agents (PostgreSQL, MySQL, MariaDB, MongoDB, ClickHouse, Redis, Valkey, SQLite, Qdrant, OpenSearch and Meilisearch): Rowsafe's MCP server (Sign in with Rowsafe), safety and health skills (health checks work without an account, with the rowsafe CLI), and a hook that sets a restore point before migrations and destructive commands.",
   "author": {
     "name": "Adraa Labs",
@@ -81,10 +81,10 @@
               "expected_behavior": "Lists open alerts with the database and what to do, or says there are none."
             },
             {
-              "description": "Price of a new database",
-              "prompt": "What would the smallest PostgreSQL server on Rowsafe Cloud cost, and where can it run?",
-              "tools_triggered": "cloud_catalog",
-              "expected_behavior": "Lists the clouds, regions and sizes with the hourly and monthly price, names the cheapest size, and says which sizes are sold out right now. It creates nothing."
+              "description": "Verify the latest restore test",
+              "prompt": "Did the latest restore test pass for my app database?",
+              "tools_triggered": "list_databases, list_drills",
+              "expected_behavior": "Identifies the connected app database and reports the latest restore test's actual status and time. If no restore test exists, says so rather than treating a backup as proof of a successful restore."
             }
           ],
           "negative": [
