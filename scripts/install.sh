@@ -11136,6 +11136,9 @@ install_local_cli() {
   no_account || return 0
   # Already there, and new enough to find this server's agent.
   if [ -x /usr/local/bin/rowsafe ] && /usr/local/bin/rowsafe help local >/dev/null 2>&1; then return 0; fi
+  # The rowsafe package (Rowsafe's APT repository) put it in /usr/bin, and apt
+  # updates it: no second copy in front of it on PATH.
+  if [ ! -e /usr/local/bin/rowsafe ] && [ -x /usr/bin/rowsafe ] && /usr/bin/rowsafe help local >/dev/null 2>&1; then return 0; fi
   step "Installing the rowsafe CLI"
   if curl -fsSL --proto '=https' --retry 3 --connect-timeout 20 --max-time 300 "${ROWSAFE_CLI_URL:-https://rowsafe.sh/cli}" -o "$TMP/cli.sh" &&
     ROWSAFE_INSTALL_DIR=/usr/local/bin sh "$TMP/cli.sh" >"$TMP/cli.log" 2>&1; then

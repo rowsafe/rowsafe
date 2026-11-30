@@ -42,9 +42,19 @@ func installScript(apiURL string) string {
 	if strings.HasPrefix(u, "https://") {
 		proto = "--proto '=https' "
 	}
+	// A server with the rowsafe package (apt) has the release's installer,
+	// checked by apt: run that one, unless another installer was asked for.
+	local := ""
+	if u == defaultInstallerURL {
+		local = `[ -f ` + packagedInstaller + ` ] && exec sh ` + packagedInstaller + ` "$@"; `
+	}
 	return `f=$1; shift; ROWSAFE_ENROLL_TOKEN=$(cat "$f") || exit 1; rm -f "$f"; export ROWSAFE_ENROLL_TOKEN; ` + env +
-		`curl -fsSL ` + proto + shellQuote(u) + ` | sh -s -- "$@"`
+		local + `curl -fsSL ` + proto + shellQuote(u) + ` | sh -s -- "$@"`
 }
+
+// packagedInstaller is where the rowsafe .deb (deploy/deb) puts the agent
+// installer of its release.
+const packagedInstaller = "/usr/share/rowsafe/install.sh"
 
 // shellQuote quotes s for a POSIX shell.
 func shellQuote(s string) string {
@@ -228,7 +238,7 @@ func hostsAddHere(ctx context.Context, c *client.Client, cfg config, installerAr
 		return errors.New("give the server to install on, e.g. rowsafe hosts add root@203.0.113.10 (over SSH from this computer). The Rowsafe agent runs on Linux servers")
 	}
 	if _, err := exec.LookPath("curl"); err != nil {
-		return errors.New("curl isn't installed here; install it first (e.g. sudo apt install curl)")
+		return errors.New("curl isn't installed here (the installer downloads the agent with it); install it first: sudo apt install curl")
 	}
 	tok, err := c.CreateEnrollmentToken(ctx, 30*time.Minute)
 	if err != nil {

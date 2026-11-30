@@ -37,7 +37,11 @@
 #   make dist VERSION=1.2.3 RELEASE_PUBLIC_KEY=...    reproducible release binaries in dist/1.2.3/
 #                              (the CLI for Linux, macOS and Windows; the agent for Linux)
 #   make release VERSION=1.2.3 RELEASE_PUBLIC_KEY=... (needs ROWSAFE_RELEASE_PRIVATE_KEY)
-#                              dist + rendered install.sh + Ed25519-signed manifest (covering both) + SHA256SUMS
+#                              dist + rendered install.sh + Ed25519-signed manifest (covering both) + .debs + SHA256SUMS
+#   make deb VERSION=1.2.3     rowsafe_1.2.3_{amd64,arm64}.deb (the CLI and the installer) in dist/1.2.3/
+#   make apt-repo VERSION=1.2.3 (needs ROWSAFE_APT_SIGNING_KEY)
+#                              the signed APT repository update for those .debs in dist/apt-1.2.3/ (Docker)
+#   make test-apt              apt install, upgrade and remove from a local signed repository (Docker)
 #
 # Release builds are reproducible: CGO off, -trimpath, no VCS stamping, no
 # build ID, the Go toolchain pinned in go.mod. Rebuilding a tag with the same
@@ -56,8 +60,12 @@ DIST := dist/$(VERSION)
 AGENT_LDFLAGS := -s -w -buildid= -X $(PKG)/internal/agent.Version=$(VERSION) -X $(PKG)/internal/agent.ReleasePublicKey=$(RELEASE_PUBLIC_KEY)
 MAIN_LDFLAGS := -s -w -buildid= -X main.version=$(VERSION)
 GOBUILD := CGO_ENABLED=0 GOFLAGS=-mod=readonly $(GO) build -trimpath -buildvcs=false
+# Builds the .debs (deploy/deb/nfpm.yaml); the module checksum database pins it.
+NFPM ?= $(GO) run github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.48.0
+# File times inside the .debs: the last commit's, so rebuilds are identical.
+SOURCE_DATE_EPOCH ?= $(shell git log -1 --format=%ct 2>/dev/null || echo 0)
 
-.PHONY: all build test test-race staticcheck lint check-installer test-installer test-cli-installer test-npm test-installer-cloud test-mongodb test-clickhouse test-redis test-qdrant check-qdrant-pins test-sqlite test-rewind test-secondcopy test-sftp test-mysql test-no-account-mysql test-no-account-mongodb test-no-account-redis test-no-account-sqlite test-no-account-clickhouse test-no-account-search test-upgrade test-pooling test-no-account-pooler test-permissions test-action openai-plugin-zip dist release check-release-env clean test-opensearch mcp-registry test-no-account-secondcopy test-no-account-ssh test-no-account-standby test-no-account-guard test-no-account-logs test-no-account-files
+.PHONY: all build test test-race staticcheck lint check-installer test-installer test-cli-installer test-npm test-installer-cloud test-mongodb test-clickhouse test-redis test-qdrant check-qdrant-pins test-sqlite test-rewind test-secondcopy test-sftp test-mysql test-no-account-mysql test-no-account-mongodb test-no-account-redis test-no-account-sqlite test-no-account-clickhouse test-no-account-search test-upgrade test-pooling test-no-account-pooler test-permissions test-action openai-plugin-zip dist release check-release-env clean test-opensearch mcp-registry test-no-account-secondcopy test-no-account-ssh test-no-account-standby test-no-account-guard test-no-account-logs test-no-account-files deb apt-repo test-apt
 
 all: lint test build
 
@@ -91,7 +99,7 @@ lint: check-installer
 		done; \
 	done
 	@if command -v shellcheck >/dev/null 2>&1; then \
-		shellcheck -S warning -s sh scripts/install.sh scripts/cli.sh scripts/test-cli.sh scripts/test-install.sh scripts/test-rewind.sh scripts/test-pooling.sh scripts/test-no-account-pooler.sh scripts/test-secondcopy.sh scripts/test-sftp.sh scripts/test-mysql.sh scripts/test-no-account-mysql.sh scripts/test-no-account-mongodb.sh scripts/test-no-account-redis.sh scripts/test-no-account-sqlite.sh scripts/test-no-account-clickhouse.sh scripts/test-no-account-search.sh scripts/test-upgrade.sh scripts/test-permissions.sh scripts/rowsafe-agent-guard scripts/rowsafe-pg-restart scripts/rowsafe-firewall scripts/rowsafe-pg-create-cluster scripts/rowsafe-allow scripts/check-qdrant-pins.sh scripts/publish-mcp-registry.sh scripts/test-no-account-secondcopy.sh scripts/test-no-account-ssh.sh scripts/test-no-account-standby.sh scripts/test-no-account-guard.sh scripts/test-no-account-logs.sh scripts/test-no-account-files.sh scripts/test-tls-cn.sh; \
+		shellcheck -S warning -s sh scripts/install.sh scripts/cli.sh scripts/test-cli.sh scripts/test-install.sh scripts/test-rewind.sh scripts/test-pooling.sh scripts/test-no-account-pooler.sh scripts/test-secondcopy.sh scripts/test-sftp.sh scripts/test-mysql.sh scripts/test-no-account-mysql.sh scripts/test-no-account-mongodb.sh scripts/test-no-account-redis.sh scripts/test-no-account-sqlite.sh scripts/test-no-account-clickhouse.sh scripts/test-no-account-search.sh scripts/test-upgrade.sh scripts/test-permissions.sh scripts/rowsafe-agent-guard scripts/rowsafe-pg-restart scripts/rowsafe-firewall scripts/rowsafe-pg-create-cluster scripts/rowsafe-allow scripts/check-qdrant-pins.sh scripts/publish-mcp-registry.sh scripts/test-no-account-secondcopy.sh scripts/test-no-account-ssh.sh scripts/test-no-account-standby.sh scripts/test-no-account-guard.sh scripts/test-no-account-logs.sh scripts/test-no-account-files.sh scripts/test-tls-cn.sh scripts/apt-repo.sh scripts/apt-upload.sh scripts/test-apt.sh deploy/deb/postinst; \
 		shellcheck -S warning -s bash integrations/github-action/scripts/*.sh integrations/github-action/test/*.sh integrations/github-action/export.sh; \
 	else echo "shellcheck not installed; skipping"; fi
 
@@ -288,7 +296,38 @@ release: check-release-env
 	bin/rowsafe-release manifest --version $(VERSION) --base-url $(RELEASE_BASE_URL) --dist $(DIST) > $(DIST)/manifest.json
 	bin/rowsafe-release sign --key-env ROWSAFE_RELEASE_PRIVATE_KEY $(DIST)/manifest.json
 	bin/rowsafe-release verify --public-key '$(RELEASE_PUBLIC_KEY)' $(DIST)/manifest.json $(DIST)/manifest.json.sig
+	$(MAKE) deb VERSION=$(VERSION)
 	cd $(DIST) && if command -v sha256sum >/dev/null 2>&1; then sha256sum -- * > SHA256SUMS; else shasum -a 256 -- * > SHA256SUMS; fi
+
+# The rowsafe .deb for each architecture: the CLI (/usr/bin/rowsafe) and the
+# rendered installer (/usr/share/rowsafe/install.sh), which make release puts
+# in $(DIST) first. The agent isn't packaged: it updates itself (see
+# deploy/deb/nfpm.yaml).
+deb:
+	@test -f $(DIST)/install.sh || { echo "$(DIST)/install.sh is missing (make release renders it)" >&2; exit 1; }
+	@mkdir -p dist
+	@for arch in amd64 arm64; do \
+		test -f $(DIST)/rowsafe-linux-$$arch || { echo "$(DIST)/rowsafe-linux-$$arch is missing (make dist)" >&2; exit 1; }; \
+		sed -e 's|@VERSION@|$(VERSION)|g' -e "s|@ARCH@|$$arch|g" -e 's|@DIST@|$(DIST)|g' deploy/deb/nfpm.yaml > dist/.nfpm-$$arch.yaml && \
+		SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) $(NFPM) package -f dist/.nfpm-$$arch.yaml -p deb -t $(DIST)/ || exit 1; \
+		rm -f dist/.nfpm-$$arch.yaml; \
+	done
+
+# The signed APT repository update for $(DIST)'s .debs, merged with what
+# https://releases.rowsafe.sh/apt already lists, in dist/apt-$(VERSION)/ (to
+# upload as docs/apt-repository.md says). The key comes from the environment
+# and stays in the container.
+apt-repo:
+	@test -n "$$ROWSAFE_APT_SIGNING_KEY" || { echo "ROWSAFE_APT_SIGNING_KEY is not set in the environment" >&2; exit 1; }
+	@test ! -e dist/apt-$(VERSION) || { echo "dist/apt-$(VERSION) exists: remove it first" >&2; exit 1; }
+	docker run --rm -e ROWSAFE_APT_SIGNING_KEY -e ROWSAFE_APT_KEY_FINGERPRINT -e ROWSAFE_APT_BASE_URL \
+		-e OWNER="$$(id -u):$$(id -g)" -v "$(CURDIR):/src" -w /src debian:12-slim sh -c '\
+		apt-get update -qq && apt-get install -qq -y --no-install-recommends gnupg gpgv curl ca-certificates >/dev/null && \
+		sh scripts/apt-repo.sh dist/apt-$(VERSION) $(DIST)/rowsafe_$(VERSION)_amd64.deb $(DIST)/rowsafe_$(VERSION)_arm64.deb && \
+		chown -R "$$OWNER" dist/apt-$(VERSION)'
+
+test-apt:
+	sh scripts/test-apt.sh
 
 mcp-registry:
 	sh scripts/publish-mcp-registry.sh $(VERSION)

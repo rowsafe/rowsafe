@@ -113,6 +113,7 @@ jobs:
             dist/${{ env.VERSION }}/rowsafe-release-*
             dist/${{ env.VERSION }}/install.sh
             dist/${{ env.VERSION }}/manifest.json
+            dist/${{ env.VERSION }}/rowsafe_*.deb
             dist/${{ env.VERSION }}/SHA256SUMS
 
       - name: Attest SBOM
@@ -260,9 +261,12 @@ jobs:
         run: |
           v="${GITHUB_REF_NAME#v}"
           make dist VERSION="$v" RELEASE_PUBLIC_KEY="$RELEASE_PUBLIC_KEY"
-          mkdir published && gh release download "$GITHUB_REF_NAME" -D published -p 'rowsafe-*' -R "$GITHUB_REPOSITORY"
+          # The .debs hold the rendered installer, so render it the same way.
+          sed "s|@RELEASE_PUBLIC_KEY@|$RELEASE_PUBLIC_KEY|" scripts/install.sh > "dist/$v/install.sh"
+          make deb VERSION="$v"
+          mkdir published && gh release download "$GITHUB_REF_NAME" -D published -p 'rowsafe-*' -p 'rowsafe_*.deb' -R "$GITHUB_REPOSITORY"
           fail=0
-          for f in dist/"$v"/rowsafe-*; do
+          for f in dist/"$v"/rowsafe-* dist/"$v"/rowsafe_*.deb; do
             b=$(basename "$f")
             if cmp -s "$f" "published/$b"; then echo "identical  $b"; else echo "DIFFERENT  $b"; fail=1; fi
           done

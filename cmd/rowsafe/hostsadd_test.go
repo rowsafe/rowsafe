@@ -40,6 +40,15 @@ func TestRootCommand(t *testing.T) {
 	if !strings.Contains(root[2], "curl -fsSL --proto '=https' https://rowsafe.sh | sh -s") || strings.Contains(root[2], "ROWSAFE_URL") {
 		t.Fatalf("script: %s", root[2])
 	}
+	// The packaged installer (apt) comes first; another installer URL skips it.
+	if !strings.Contains(root[2], "[ -f /usr/share/rowsafe/install.sh ] && exec sh /usr/share/rowsafe/install.sh \"$@\"; curl") {
+		t.Fatalf("script doesn't prefer the packaged installer: %s", root[2])
+	}
+	t.Setenv("ROWSAFE_INSTALLER_URL", "http://127.0.0.1:9/install.sh")
+	if other := rootCommand(0, protocol.DefaultAPIURL, "/tmp/tok", nil); strings.Contains(other[2], "/usr/share/rowsafe") {
+		t.Fatalf("ROWSAFE_INSTALLER_URL still runs the packaged installer: %s", other[2])
+	}
+	t.Setenv("ROWSAFE_INSTALLER_URL", "")
 	user := rootCommand(1000, "https://cp.example.com", "/tmp/tok", nil)
 	if user[0] != "sudo" || !strings.Contains(user[3], "ROWSAFE_URL=https://cp.example.com; export ROWSAFE_URL") {
 		t.Fatalf("user: %q", user)

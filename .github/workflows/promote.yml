@@ -2,6 +2,11 @@
 # an already published release, and publishes that release's rendered
 # installer as https://releases.rowsafe.sh/install.sh. Run it once a release
 # has rolled out to 100% of agents. See docs/releases.md.
+#
+# Promoting to stable also adds the release's .debs to the APT repository
+# (https://releases.rowsafe.sh/apt, docs/apt-repository.md) when the
+# "release" environment has the secret ROWSAFE_APT_SIGNING_KEY (and the
+# variable ROWSAFE_APT_KEY_FINGERPRINT, the only key accepted).
 
 name: promote
 
@@ -18,6 +23,7 @@ on:
 
 permissions:
   contents: read
+  attestations: read # gh attestation verify (the .debs)
 
 concurrency:
   group: promote
@@ -38,6 +44,7 @@ jobs:
       BUCKET: ${{ vars.R2_RELEASES_BUCKET }}
       VERSION: ${{ inputs.version }}
       CHANNEL: ${{ inputs.channel }}
+      APT_KEY_SET: ${{ secrets.ROWSAFE_APT_SIGNING_KEY != '' }}
     steps:
       - name: Check inputs
         run: |
@@ -66,3 +73,37 @@ jobs:
           curl -fsSL --proto '=https' -o "$RUNNER_TEMP/channel.sh" https://releases.rowsafe.sh/install.sh
           ROWSAFE_CHANNEL="$CHANNEL" sh "$RUNNER_TEMP/channel.sh" --download-only "$RUNNER_TEMP/channel" | tee "$RUNNER_TEMP/out"
           grep -q "rowsafe-agent $VERSION" "$RUNNER_TEMP/out" || echo "::warning::the CDN may still serve the previous manifest for a few minutes"
+
+      # Checked like any download (SHA256SUMS and the build provenance), then
+      # merged with what the repository lists, signed and uploaded (pool/
+      # first, InRelease last; apt fetches index files by hash, so a cached
+      # old index never breaks apt update).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.CHANNEL == 'stable' && env.APT_KEY_SET == 'true'
+        with:
+          persist-credentials: false
+      - name: APT repository
+        if: env.CHANNEL == 'stable' && env.APT_KEY_SET == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROWSAFE_APT_SIGNING_KEY: ${{ secrets.ROWSAFE_APT_SIGNING_KEY }}
+          ROWSAFE_APT_KEY_FINGERPRINT: ${{ vars.ROWSAFE_APT_KEY_FINGERPRINT }}
+        run: |
+          debs="$RUNNER_TEMP/debs"
+          gh release download "v$VERSION" -R "$GITHUB_REPOSITORY" -D "$debs" -p 'rowsafe_*.deb' -p SHA256SUMS
+          (cd "$debs" && sha256sum -c --ignore-missing SHA256SUMS)
+          for f in "$debs"/rowsafe_*.deb; do gh attestation verify "$f" -R "$GITHUB_REPOSITORY" >/dev/null; done
+          sh scripts/apt-repo.sh "$RUNNER_TEMP/apt" "$debs"/rowsafe_*.deb
+          sh scripts/apt-upload.sh "$RUNNER_TEMP/apt"
+
+      - name: Check what apt gets
+        if: env.CHANNEL == 'stable' && env.APT_KEY_SET == 'true'
+        run: |
+          docker run --rm -e VERSION debian:12-slim sh -ec '
+            apt-get update -qq && apt-get install -qq -y --no-install-recommends curl ca-certificates >/dev/null
+            install -d -m 0755 /etc/apt/keyrings
+            curl -fsSL https://releases.rowsafe.sh/apt/rowsafe.gpg -o /etc/apt/keyrings/rowsafe.gpg
+            echo "deb [signed-by=/etc/apt/keyrings/rowsafe.gpg] https://releases.rowsafe.sh/apt stable main" > /etc/apt/sources.list.d/rowsafe.list
+            apt-get update -qq && apt-get install -qq -y rowsafe >/dev/null
+            rowsafe version' | tee "$RUNNER_TEMP/apt.out"
+          grep -qF "$VERSION" "$RUNNER_TEMP/apt.out" || echo "::warning::apt installed another version (the CDN may still serve the previous index for a minute)"

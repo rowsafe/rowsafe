@@ -1,0 +1,9 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# postinst of the rowsafe .deb. It changes nothing: it only says when an older
+# copy of the CLI (from https://rowsafe.sh/cli) comes first on PATH.
+set -e
+if [ "${1:-}" = configure ] && [ -x /usr/local/bin/rowsafe ]; then
+  echo "rowsafe: /usr/local/bin/rowsafe (an earlier install) comes before /usr/bin/rowsafe on PATH, so apt doesn't update the one you run. Remove it to use this package's: sudo rm /usr/local/bin/rowsafe" >&2
+fi
+exit 0
