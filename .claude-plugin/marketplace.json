@@ -3,12 +3,12 @@
   "owner": {
     "name": "Rowsafe"
   },
-  "description": "Rowsafe integrations for Claude Code: the database safety net for AI agents.",
+  "description": "Rowsafe database health and recovery tools for Claude, connected through OAuth.",
   "plugins": [
     {
       "name": "rowsafe",
       "source": "./integrations/claude-code",
-      "description": "Database safety net for AI agents (PostgreSQL, MySQL, MariaDB, MongoDB, ClickHouse, Redis, Valkey, SQLite, Qdrant, OpenSearch and Meilisearch): checks protection and creates a Rowsafe restore point before migrations and destructive commands."
+      "description": "Inspect connected databases, check recovery protection and save restore points through Rowsafe's hosted MCP server. Sign in with Rowsafe to choose your organization and permissions."
     }
   ]
 }

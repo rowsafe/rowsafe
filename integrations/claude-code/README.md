@@ -1,31 +1,31 @@
-# Rowsafe Guard for Claude Code
+# Rowsafe for Claude
 
-The database safety net for AI agents (PostgreSQL, MySQL, MariaDB, MongoDB, ClickHouse, Redis, Valkey, SQLite, Qdrant, OpenSearch and Meilisearch): before a migration or destructive SQL, check that the database can be recovered and create a named Rowsafe restore point.
+Check the health and recoverability of databases connected to Rowsafe, and save a named restore point before an authorized risky change. The plugin uses Rowsafe's hosted MCP server at `https://api.rowsafe.sh/mcp` and signs in through Rowsafe OAuth.
 
-- **MCP server** `https://api.rowsafe.sh/mcp`: sign in with Rowsafe once (`/mcp` in Claude Code, or the prompt in Claude Desktop and claude.ai); you choose the organization and what it may do. Always: `safety_check`, `list_restore_points`, read-only health, alerts, live activity, disk, uptime, metrics, security, updates, audit log, backup and restore-test tools, Rowsafe Cloud's catalog and servers (`cloud_catalog`, `list_cloud_servers`, `get_cloud_server`), `describe_change`, and `get_agent_action` / `list_agent_actions` (the changes AI agents made). If you allow Marks: `create_restore_point`. If you allow it to act: backups, restore tests, checks, migration previews, safe copies, acknowledging alerts, `request_change` for a change to production (a Pulse fix, settings, a restart, a rewind, an upgrade, a standby failover, a new Rowsafe Cloud server, ...), the direct `create_cloud_server`, `cloud_firewall` and `apply_fix`, and `create_app_database` for the app's own database and login.
-- **Claude acts as you**, right away, with exactly the rights of the person who connected it (at sign-in, or who created its API key), like a CLI token. What you can't do in the dashboard, Claude can't either: Rowsafe refuses it and Claude tells you why (a member's change, a first payment only an owner makes, a standby or a move where a person compares the server's key, a change that can't be undone before there's a backup). Nothing waits for approval. An owner can set a monthly budget for agents (Settings → AI agents). Rowsafe saves a Mark before risky changes, and every action is in the audit log and the owners' digest email. The skills tell Claude to make only changes you asked for or agreed to, and to confirm destructive, disruptive or paid ones with you first.
-- **Skill** `rowsafe-safety`: the workflow (check, restore point, preview migrations, proceed; if something breaks, stop and tell the user).
-- **Skill** `rowsafe-health`: is the database healthy, why is it slow, what's stuck, how to tune it: `rowsafe pulse`, `insights`, `top`, `activity`, `settings` and `tune`, and fixes only after you agree. Works without a Rowsafe account, on a PostgreSQL connection string.
-- **Skill** `rowsafe-new-database`: when the app needs a database: pick the cheapest fitting Rowsafe Cloud size (`cloud_catalog`), tell you the size and price and get your OK, create the server (`create_cloud_server`; with a checkout link if pay as you go isn't on yet), wait until it's ready (`get_cloud_server`), then get the app's own database and login (made in the dashboard, where your browser makes its password, or `create_app_database` from a local `rowsafe mcp`) and put the connection string in `.env`. The password never passes through Rowsafe.
-- **Hook** `hooks/guard.sh` on Bash: with the `rowsafe` CLI installed, creates a restore point right before commands like `prisma migrate deploy`, `rails db:migrate`, `alembic upgrade`, `psql -c "DROP TABLE ..."`, `mysql -e "TRUNCATE ..."`, `mongosh --eval "db.orders.drop()"`, `clickhouse-client -q "ALTER TABLE ... DELETE ..."` or `sqlite3 app.db "DROP TABLE ..."`. It never approves a command; without the CLI it does nothing.
+## Connect
 
-Requirements: for restore points, a Rowsafe account with the database connected; health checks need only the CLI (below). For the hook, migration previews (`rowsafe preview`) and safe copies (`rowsafe copies create`): the `rowsafe` CLI on `PATH` (`curl -fsSL https://rowsafe.sh/cli | sh` on macOS and Linux; on Windows, `rowsafe-windows-amd64.exe` from the [latest release](https://github.com/rowsafe/rowsafe/releases/latest)), logged in (`rowsafe login`), and the project's database named in `ROWSAFE_DATABASE` or `.rowsafe.json` (`rowsafe init app`, which also offers to add a short Rowsafe section to `AGENTS.md` and `CLAUDE.md`).
+Install the Rowsafe plugin from the directory or, in Claude Code 2.1.275 or later, run:
 
-```sh
-claude plugin marketplace add rowsafe/rowsafe   # or ./ from a local clone
-claude plugin install rowsafe@rowsafe
+```text
+/plugin install rowsafe --marketplace rowsafe/rowsafe
 ```
 
-### Without an account
+Open `/mcp` and choose Rowsafe to sign in. Choose your organization and the permissions you want to grant in the Rowsafe consent screen.
 
-The `rowsafe-health` skill runs the CLI on the connection string your app uses. For MCP tools instead (`database_health`, `database_insights`, `top_queries`, `live_activity`, `database_settings`; `apply_fix` with `--allow-writes`), run the CLI's local server on the database:
+A Rowsafe account and a connected database are required for database health, backups and restore points. Read access exposes health, backup, alert and server information. The optional Marks permission adds restore points. The optional act permission enables the changes supported by the server, subject to your current organization role.
 
-```sh
-claude mcp add rowsafe-db -- rowsafe mcp "postgres://user@host:5432/app"
-```
+## Skills
 
-It runs on your computer, reads with short timeouts, and sends nothing to Rowsafe. Passwords can stay in `~/.pgpass` or `PGPASSWORD`. Backups and restore points need the Rowsafe agent on the database server.
+- **rowsafe-health:** inspect connected databases, explain slow queries and alerts, and report backup and restore-test status using Rowsafe's MCP tools.
+- **rowsafe-safety:** identify the database, check recovery protection, save a restore point, and optionally preview a user-supplied migration through MCP before the user proceeds.
+- **rowsafe-new-database:** inspect existing Cloud servers or help create one when requested, after confirming the region, size and price. Database credentials are created and configured by the user in the Rowsafe dashboard and their application's settings.
 
-Set `ROWSAFE_REQUIRE_PROTECTION=1` (or `"require_protection": true` in `.rowsafe.json`) to block destructive commands when the database isn't protected or the restore point can't be confirmed.
+This package authenticates through the hosted sign-in flow. It does not include a local executable or command hook, and it does not discover or handle credentials on the user's computer. When a tool is unavailable, use the Rowsafe dashboard or reconnect with the intended permissions.
 
-Details: [rowsafe.sh/docs/guides/ai-agents](https://rowsafe.sh/docs/guides/ai-agents).
+## Changes and recovery
+
+Claude may only make changes you request or agree to. Before a disruptive, destructive or paid change, it explains the affected resource, impact and cost and waits for your confirmation. Rowsafe checks your organization role and applies its backup and recovery safeguards. Successful changes appear in the audit log.
+
+A safety check or restore point does not itself execute a migration. If a change fails, stop and inspect its result before deciding on recovery. Restore points and backups do not guarantee recovery unless Rowsafe reports that they are usable.
+
+[Connection guide](https://rowsafe.sh/docs/guides/connect-ai-apps) · [Support](https://rowsafe.sh/contact) · [Privacy](https://rowsafe.sh/legal/privacy)
