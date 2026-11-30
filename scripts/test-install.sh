@@ -712,6 +712,8 @@ in_container() {
   fi
 
   apt_tests
+  sh /src/scripts/test-tls-cn.sh >"$W/out" 2>&1 || { cat "$W/out"; fail "certificate names"; }
+  pass "certificate names: a common name of 64 characters at most, the full name in subjectAltName"
 
   echo "  -- signature verification (download-only, as an unprivileged user)"
   useradd -m tester

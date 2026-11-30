@@ -1898,7 +1898,7 @@ pg_tls_cert() {
   _cn=$(hostname -f 2>/dev/null || uname -n)
   printf '%s\n' "$_cn" | grep -Eq '^[A-Za-z0-9.-]{1,253}$' || _cn=$(uname -n)
   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 \
-    -subj "/CN=$_cn" -addext "subjectAltName=DNS:$_cn" \
+    -subj "/CN=$(tls_cn "$_cn")" -addext "subjectAltName=DNS:$_cn" \
     -keyout "$TMP/pg-tls.key" -out "$TMP/pg-tls.crt" >"$TMP/openssl.log" 2>&1 ||
     die "could not make a TLS certificate for PostgreSQL: $(tail -n 1 "$TMP/openssl.log")"
   install -m 0640 -o root -g postgres "$TMP/pg-tls.key" "$PG_TLS_DIR/server.key"
@@ -2646,26 +2646,41 @@ mysql_datadir() {
   printf '%s\n' "$_d"
 }
 
-# server_cert USER DIR CN KEYMODE: a self-signed certificate (P-256, ten
-# years) as DIR/rowsafe-server.crt (0644) and .key (KEYMODE), written by
-# USER in USER's directory (root never writes there). An existing pair is
-# kept: the agent replaces it with one from Let's Encrypt.
+# server_cert USER DIR NAME KEYMODE: a self-signed certificate (P-256, ten
+# years) for NAME as DIR/rowsafe-server.crt (0644) and .key (KEYMODE),
+# written by USER in USER's directory (root never writes there). An
+# existing pair is kept: the agent replaces it with one from Let's Encrypt.
 server_cert() {
   if [ -s "$2/rowsafe-server.key" ] && [ -s "$2/rowsafe-server.crt" ]; then
     return 1
   fi
-  # shellcheck disable=SC2016 # $1..$3 expand in the inner shell
+  # shellcheck disable=SC2016 # $1..$4 expand in the inner shell
   (cd / && runuser -u "$1" -- sh -c 'umask 077
     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 \
-      -subj "/CN=$2" -addext "subjectAltName=DNS:$2" \
+      -subj "/CN=$4" -addext "subjectAltName=DNS:$2" \
       -keyout "$1/rowsafe-server.key.rowsafe-new" -out "$1/rowsafe-server.crt.rowsafe-new" >/dev/null &&
       chmod "$3" "$1/rowsafe-server.key.rowsafe-new" && chmod 0644 "$1/rowsafe-server.crt.rowsafe-new" &&
       mv -f "$1/rowsafe-server.key.rowsafe-new" "$1/rowsafe-server.key" &&
-      mv -f "$1/rowsafe-server.crt.rowsafe-new" "$1/rowsafe-server.crt"' rowsafe-cert "$2" "$3" "$4") </dev/null 2>"$TMP/cert.log" || {
+      mv -f "$1/rowsafe-server.crt.rowsafe-new" "$1/rowsafe-server.crt"' rowsafe-cert "$2" "$3" "$4" "$(tls_cn "$3")") </dev/null 2>"$TMP/cert.log" || {
     tail -n 5 "$TMP/cert.log" | sed 's/^/    /' >&2
     die "could not make a TLS certificate for $(engine_label "$INSTALL_DB") in $2"
   }
   return 0
+}
+
+# tls_cn NAME: NAME as a certificate's common name, which OpenSSL keeps to
+# 64 characters (Google Cloud's names are longer): NAME, else its first
+# label, else the first 64 characters of that. NAME stays in subjectAltName.
+tls_cn() {
+  _t=$1
+  [ "${#_t}" -le 64 ] || _t=${_t%%.*}
+  if [ "${#_t}" -gt 64 ]; then
+    _t=$(printf '%s\n' "$_t" | cut -c 1-64)
+    while :; do
+      case $_t in *. | *-) _t=${_t%?} ;; *) break ;; esac
+    done
+  fi
+  printf '%s\n' "${_t:-localhost}"
 }
 
 # cert_cn: this server's name for its certificate.
