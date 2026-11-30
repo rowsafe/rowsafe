@@ -91,6 +91,14 @@ gh release download v1.2.3 -p SHA256SUMS
 
 Every binary should report `OK`. The `release` workflow runs the same comparison on a fresh machine for every tag and fails the release if a single byte differs.
 
+The Debian packages (`rowsafe_1.2.3_amd64.deb`, `rowsafe_1.2.3_arm64.deb`, also served by the [APT repository](apt-repository.md)) are covered by `SHA256SUMS` and the build provenance too, and rebuild the same way (they hold the rendered installer, so render it first):
+
+```sh
+sed 's|@RELEASE_PUBLIC_KEY@|<RELEASE_PUBLIC_KEY>|' scripts/install.sh > dist/1.2.3/install.sh
+make deb VERSION=1.2.3
+(cd dist/1.2.3 && sha256sum --check --ignore-missing ../../SHA256SUMS)
+```
+
 ## Reporting a problem
 
 If any check fails for an official release, don't run the binary, and report it privately through [GitHub security advisories](https://github.com/rowsafe/rowsafe/security/advisories/new).

@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: Apache-2.0
+# The rowsafe .deb (make deb), published in Rowsafe's APT repository
+# (https://releases.rowsafe.sh/apt, scripts/apt-repo.sh). Paths are relative
+# to the repository root; make deb fills in @VERSION@, @ARCH@ and @DIST@.
+#
+# It holds the rowsafe CLI and the release's agent installer. The agent
+# itself is not in the package: it lives in /opt/rowsafe and updates itself
+# from signed releases (with a health check and automatic rollback), which a
+# package manager would fight. `rowsafe hosts add` runs the packaged
+# installer, which downloads and verifies the agent like
+# curl -fsSL https://rowsafe.sh | sudo sh does.
+name: rowsafe
+arch: @ARCH@
+platform: linux
+version: @VERSION@
+version_schema: none
+section: admin
+priority: optional
+maintainer: Rowsafe <hello@rowsafe.sh>
+vendor: Adraa Labs
+homepage: https://rowsafe.sh
+license: Apache-2.0
+description: |-
+  Backups, restore to any second and monitoring for your own databases
+  Rowsafe gives the databases you run on your own servers the safety net of
+  a managed database: continuous backups to your own bucket, encrypted on
+  your server, restore to any second, a weekly automatic restore test, and
+  health checks with one-click fixes.
+  .
+  This package installs the rowsafe command line tool and the installer for
+  the Rowsafe agent (rowsafe hosts add). The agent keeps itself up to date
+  from signed releases.
+depends:
+  - ca-certificates
+recommends:
+  - curl
+contents:
+  - src: @DIST@/rowsafe-linux-@ARCH@
+    dst: /usr/bin/rowsafe
+    file_info:
+      mode: 0755
+  - src: @DIST@/install.sh
+    dst: /usr/share/rowsafe/install.sh
+    file_info:
+      mode: 0644
+  - src: deploy/deb/copyright
+    dst: /usr/share/doc/rowsafe/copyright
+    file_info:
+      mode: 0644
+scripts:
+  postinstall: deploy/deb/postinst
+deb:
+  compression: xz

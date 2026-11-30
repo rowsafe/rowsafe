@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 
 	"github.com/rowsafe/rowsafe/client"
@@ -104,7 +105,7 @@ func explain(err error) string {
 	var te *json.UnmarshalTypeError
 	if errors.As(err, &se) || errors.As(err, &te) {
 		return "the control plane answered in a way this CLI doesn't understand (" + err.Error() + "). " +
-			"Update the CLI: curl -fsSL https://rowsafe.sh/cli | sh"
+			"Update the CLI: " + updateCLIHint()
 	}
 	return err.Error()
 }
@@ -129,7 +130,7 @@ func explainAPI(ae *client.APIError, msg string) string {
 	case bare && (ae.Status == http.StatusNotFound || ae.Status == http.StatusMethodNotAllowed):
 		// Not one of Rowsafe's answers: the server doesn't know the request.
 		return "the control plane at ROWSAFE_URL doesn't know this request (" + msg + "): it may be older than this CLI, " +
-			"or not a Rowsafe control plane. Check `rowsafe whoami`, or update the CLI: curl -fsSL https://rowsafe.sh/cli | sh"
+			"or not a Rowsafe control plane. Check `rowsafe whoami`, or update the CLI: " + updateCLIHint()
 	case ae.Status == http.StatusNotFound && lower == "not found":
 		return "not found: check the name (`rowsafe ls` lists the databases, `rowsafe cloud list` the servers, `rowsafe tasks` the tasks)"
 	case ae.Status == http.StatusTooManyRequests:
@@ -159,4 +160,22 @@ func plainCause(err error) string {
 		s = s[i+2:]
 	}
 	return s
+}
+
+// aptCLI and aptCLIList say that this CLI came from the rowsafe package
+// (Rowsafe's APT repository, deploy/deb), which apt updates.
+var (
+	aptCLI     = "/usr/bin/rowsafe"
+	aptCLIList = "/var/lib/dpkg/info/rowsafe.list"
+)
+
+// updateCLIHint is the command that updates this CLI: apt for the package,
+// the CLI installer otherwise.
+func updateCLIHint() string {
+	if exe, err := os.Executable(); err == nil && exe == aptCLI {
+		if _, err := os.Stat(aptCLIList); err == nil {
+			return "sudo apt update && sudo apt install --only-upgrade rowsafe"
+		}
+	}
+	return "curl -fsSL https://rowsafe.sh/cli | sh"
 }

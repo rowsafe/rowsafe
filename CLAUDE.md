@@ -77,6 +77,8 @@ proprietary (api.rowsafe.sh, app.rowsafe.sh).
 - `make build`, `go vet ./... && go test ./...`, `make lint` (vet, gofmt, shellcheck),
   `make check-installer`, `make test-installer` (Debian 12/13, Ubuntu 22.04/24.04 containers),
   `make test-rewind` (real rewind on a systemd container), `make dist` (reproducible builds).
+  `make deb` (the rowsafe .deb: CLI + installer, no agent), `make test-apt` (the signed APT
+  repository: install, upgrade, remove in containers); publishing it: `docs/apt-repository.md`.
 - Integration tests use a local PostgreSQL when available (`/tmp:5432`) and skip otherwise.
 
 ## Rules
