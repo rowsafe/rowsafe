@@ -6386,7 +6386,9 @@ ASU_CONF_EOF
 # needrestart restarts the services that use an updated library by itself,
 # except PostgreSQL, the other database servers and PgBouncer: those are
 # never restarted by it and wait for the Rowsafe maintenance window (or a
-# person's click). A newer kernel never reboots the server.
+# person's click). Nor the cloud's first-boot services (Google's startup
+# scripts, cloud-init): restarting one runs the first-boot script again.
+# A newer kernel never reboots the server.
 $nrconf{restart} = 'a';
 $nrconf{override_rc}->{qr(^postgresql)} = 0;
 $nrconf{override_rc}->{qr(^mysql)} = 0;
@@ -6398,6 +6400,8 @@ $nrconf{override_rc}->{qr(^redis)} = 0;
 $nrconf{override_rc}->{qr(^valkey)} = 0;
 $nrconf{override_rc}->{qr(^rowsafe-redis)} = 0;
 $nrconf{override_rc}->{qr(^pgbouncer)} = 0;
+$nrconf{override_rc}->{qr(^google-(startup|shutdown)-scripts)} = 0;
+$nrconf{override_rc}->{qr(^cloud-(init|config|final))} = 0;
 $nrconf{kernelhints} = 0;
 $nrconf{ucodehints} = 0;
 ASU_NR_EOF
@@ -7817,7 +7821,9 @@ ASU_CONF_EOF
 # needrestart restarts the services that use an updated library by itself,
 # except PostgreSQL, the other database servers and PgBouncer: those are
 # never restarted by it and wait for the Rowsafe maintenance window (or a
-# person's click). A newer kernel never reboots the server.
+# person's click). Nor the cloud's first-boot services (Google's startup
+# scripts, cloud-init): restarting one runs the first-boot script again.
+# A newer kernel never reboots the server.
 $nrconf{restart} = 'a';
 $nrconf{override_rc}->{qr(^postgresql)} = 0;
 $nrconf{override_rc}->{qr(^mysql)} = 0;
@@ -7829,6 +7835,8 @@ $nrconf{override_rc}->{qr(^redis)} = 0;
 $nrconf{override_rc}->{qr(^valkey)} = 0;
 $nrconf{override_rc}->{qr(^rowsafe-redis)} = 0;
 $nrconf{override_rc}->{qr(^pgbouncer)} = 0;
+$nrconf{override_rc}->{qr(^google-(startup|shutdown)-scripts)} = 0;
+$nrconf{override_rc}->{qr(^cloud-(init|config|final))} = 0;
 $nrconf{kernelhints} = 0;
 $nrconf{ucodehints} = 0;
 ASU_NR_EOF
