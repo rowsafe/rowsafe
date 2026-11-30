@@ -45,6 +45,8 @@ cleanup() {
   rm -rf "$WORK"
 }
 trap cleanup EXIT
+# Containers that write into $WORK run as this user, so cleanup can remove what they wrote.
+ME="$(id -u):$(id -g)"
 trap 'exit 1' INT TERM
 
 fail() {
@@ -87,7 +89,7 @@ RUN apt-get update -qq && apt-get install -qq -y --no-install-recommends gnupg g
 EOF
 mkdir -p "$WORK/keys" "$WORK/served"
 for k in good other; do
-  docker run --rm -v "$WORK/keys:/k" "$BUILDER" sh -c "
+  docker run --rm --user "$ME" -e HOME=/tmp -v "$WORK/keys:/k" "$BUILDER" sh -c "
     export GNUPGHOME=\$(mktemp -d)
     gpg --batch --quiet --passphrase '' --quick-gen-key 'Rowsafe APT test $k <apt-test@rowsafe.invalid>' ed25519 sign never 2>/dev/null
     gpg --batch --armor --export-secret-keys > /k/$k.asc
@@ -101,7 +103,7 @@ publish() {
   key=$1 out=$2
   shift 2
   ROWSAFE_APT_SIGNING_KEY=$(cat "$WORK/keys/$key.asc") ROWSAFE_APT_BASE_URL=$REPO_URL \
-    docker run --rm --network "$NAME" -e ROWSAFE_APT_SIGNING_KEY -e ROWSAFE_APT_BASE_URL \
+    docker run --rm --user "$ME" -e HOME=/tmp --network "$NAME" -e ROWSAFE_APT_SIGNING_KEY -e ROWSAFE_APT_BASE_URL \
     -v "$ROOT:/src:ro" -v "$WORK:/w" "$BUILDER" sh /src/scripts/apt-repo.sh "/w/$out" "$@"
 }
 # upload OUT: what the maintainer uploads to R2, pool/ first.
@@ -198,8 +200,8 @@ FRESH_UPDATE='find /var/lib/apt/lists -name "*_dists_stable_*" -delete
   apt-get update -q 2>&1 | tee /tmp/u.log; ! grep -q "^[EW]:" /tmp/u.log'
 c=${CLIENTS# }
 c=${c%% *}
-# Every index file of amd64 (also the by-hash ones) gets one more byte.
-idx=$WORK/served/dists/stable/main/binary-amd64
+# Every index file of its architecture (also the by-hash ones) gets one more byte.
+idx=$WORK/served/dists/stable/main/binary-$(docker exec "$c" dpkg --print-architecture)
 cp -R "$idx" "$WORK/index.saved"
 find "$idx" -type f | while read -r f; do printf '\n' >>"$f"; done
 if on "$c" "$FRESH_UPDATE"; then fail "apt accepted a changed Packages file"; fi
