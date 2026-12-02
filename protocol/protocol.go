@@ -234,6 +234,9 @@ type HeartbeatRequest struct {
 	// PermissionsHeartbeat: what root allowed Rowsafe to do on this server
 	// (protocol/permissions.go).
 	PermissionsHeartbeat
+	// MachineHeartbeat: the machine the agent runs on, and its hold when
+	// it found itself on another one (protocol/machine.go).
+	MachineHeartbeat
 	// Features are task kinds and abilities this agent has that older
 	// agents of the same protocol lack (e.g. FeatureServerCertificate), so
 	// the control plane only asks for what the agent can do.
@@ -256,6 +259,9 @@ type HeartbeatResponse struct {
 	Copies *CopiesUpdate `json:"copies,omitempty"`
 	// StandbyInstructions: fences to hold (protocol/standby.go).
 	StandbyInstructions
+	// Machine: hold, or the machine that is now the server's home
+	// (protocol/machine.go). Older control planes never send it.
+	Machine *MachineInstruction `json:"machine_instruction,omitempty"`
 }
 
 // ArchiverStats mirrors pg_stat_archiver for one adopted database.
@@ -489,6 +495,9 @@ type Host struct {
 	LastUpdate    *UpdateReport `json:"last_update,omitempty"`
 	LastSeenAt    *time.Time    `json:"last_seen_at,omitempty"`
 	CreatedAt     time.Time     `json:"created_at"`
+	// MachineCopy: a copy of this server runs on another machine and holds
+	// (protocol/machine.go); nil when none was heard from lately.
+	MachineCopy *HostMachineCopy `json:"machine_copy,omitempty"`
 }
 
 // UpdateHostRequest changes a host's update policy. Pin "" clears the pin.

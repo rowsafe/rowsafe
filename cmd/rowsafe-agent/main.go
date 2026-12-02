@@ -177,6 +177,12 @@ func run(ctx context.Context) error {
 		logger.Info("exiting so systemd can start the new agent version")
 		return nil
 	}
+	if errors.Is(err, agent.ErrMachineHold) || errors.Is(err, agent.ErrMachineRelease) {
+		// systemd (Restart=always) starts the agent again, held or not
+		// (internal/agent/machine.go).
+		logger.Info("exiting so systemd starts the agent again", "reason", err.Error())
+		return nil
+	}
 	return err
 }
 

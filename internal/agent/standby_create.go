@@ -105,6 +105,9 @@ func (a *Agent) standbyBlock(id string, db protocol.DatabaseSpec, sec protocol.S
 	if err != nil {
 		return "", err
 	}
+	if archive, err = a.archiveGuard().Guarded(archive); err != nil { // machine.go
+		return "", err
+	}
 	s := []drillSetting{{"hot_standby", "on"}, {"restore_command", restore}, {"recovery_target_timeline", "latest"},
 		{"archive_command", archive}}
 	for _, name := range hotStandbySettings {

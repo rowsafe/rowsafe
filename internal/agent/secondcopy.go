@@ -407,15 +407,21 @@ func (a *Agent) writeSecondCopyConfig(db protocol.DatabaseSpec, in protocol.Insp
 // ---- archive_command (native mode) ----
 
 // nativeArchiveCommand is the archive_command Rowsafe wants for db.
+// It starts with the machine guard (machine.go, pgbackrest/guard.go): a
+// copy of this server on another machine never pushes WAL.
 func (a *Agent) nativeArchiveCommand(db protocol.DatabaseSpec) (string, error) {
+	cmd, err := pgbackrest.ArchiveCommand(a.cfg.PgBackRestBin, a.cfg.configPath(db.Stanza), db.Stanza)
 	if a.cfg.SecondCopy() && a.cfg.SecondCopyError() == "" {
-		dir, err := a.cfg.secondCopyQueue(db.Stanza)
-		if err != nil {
-			return "", err
+		dir, qerr := a.cfg.secondCopyQueue(db.Stanza)
+		if qerr != nil {
+			return "", qerr
 		}
-		return pgbackrest.SecondCopyArchiveCommand(a.cfg.PgBackRestBin, a.cfg.configPath(db.Stanza), db.Stanza, dir)
+		cmd, err = pgbackrest.SecondCopyArchiveCommand(a.cfg.PgBackRestBin, a.cfg.configPath(db.Stanza), db.Stanza, dir)
 	}
-	return pgbackrest.ArchiveCommand(a.cfg.PgBackRestBin, a.cfg.configPath(db.Stanza), db.Stanza)
+	if err != nil {
+		return "", err
+	}
+	return a.archiveGuard().Guarded(cmd)
 }
 
 // ownArchiveCommand recognizes Rowsafe's own archive_command for db.
@@ -459,9 +465,12 @@ func (a *Agent) syncArchiveCommand(ctx context.Context, db protocol.DatabaseSpec
 	if _, err := conn.Exec(cctx, "SELECT pg_reload_conf()"); err != nil {
 		return err
 	}
-	if a.cfg.SecondCopy() {
+	switch {
+	case !pgbackrest.HasGuard(current):
+		a.log.Info("archive_command now checks that this server is on its own machine before it pushes WAL (configuration reloaded, no restart)", "database", db.Name)
+	case a.cfg.SecondCopy():
 		a.log.Info("archive_command now also queues WAL for the second copy (configuration reloaded, no restart)", "database", db.Name)
-	} else {
+	default:
 		a.log.Info("archive_command no longer queues WAL for a second copy (configuration reloaded, no restart)", "database", db.Name)
 	}
 	return nil

@@ -127,6 +127,12 @@ type Agent struct {
 	// the agent knows its databases (watched, monitored).
 	hbAnswered     chan struct{}
 	hbAnsweredOnce sync.Once
+
+	// machine is the machine the agent runs on and its hold (machine.go);
+	// machineSources are where its fingerprint comes from (tests).
+	machine        machineState
+	machineSources machineSources
+	stopRun        context.CancelCauseFunc // Run's, once it runs
 }
 
 func New(cfg Config, logger *slog.Logger) *Agent {
@@ -167,6 +173,7 @@ func (a *Agent) ensureEnrolled(ctx context.Context) error {
 			return fmt.Errorf("reading %s: %w", a.statePath(), err)
 		}
 		a.client = newControlClient(a.cfg.ControlURL, st.AgentToken)
+		a.client.machine = a.machineKey
 		a.log.Info("loaded agent identity", "host_id", st.HostID)
 		return nil
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -197,7 +204,16 @@ func (a *Agent) ensureEnrolled(ctx context.Context) error {
 		return err
 	}
 	a.client = newControlClient(a.cfg.ControlURL, resp.AgentToken)
+	a.client.machine = a.machineKey
 	a.log.Info("enrolled; the enrollment token is now used up and can be removed from the environment", "host_id", resp.HostID)
+	// A new server: its machine is this one, whatever a copied disk says
+	// (machine.go).
+	if cur := a.currentMachine(); cur != nil {
+		if err := a.recordMachine(cur); err != nil {
+			return fmt.Errorf("recording this server's machine: %w", err)
+		}
+		a.touchSeen()
+	}
 	return nil
 }
 
@@ -206,6 +222,18 @@ func (a *Agent) ensureEnrolled(ctx context.Context) error {
 func (a *Agent) Run(ctx context.Context) error {
 	if err := a.startLocalControl(ctx); err != nil { // localcontrol.go: without an account
 		return err
+	}
+	// A copy of this server on another machine holds before anything
+	// writes to storage (machine.go).
+	_, statErr := os.Stat(a.statePath())
+	if err := a.machineStart(ctx, statErr == nil); err != nil {
+		return fmt.Errorf("checking this server's machine: %w", err)
+	}
+	if a.heldNow() != nil {
+		if err := a.ensureEnrolled(ctx); err != nil {
+			return err
+		}
+		return a.runHeld(ctx)
 	}
 	if a.pusher != nil {
 		if err := SidecarStartupCheck(a.cfg); err != nil {
@@ -237,7 +265,8 @@ func (a *Agent) Run(ctx context.Context) error {
 	a.recoverRewinds(ctx)
 	a.recoverCopies(ctx) // Guard copies: same, see copies_state.go
 	a.reportInterrupted(ctx)
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancelRun := context.WithCancelCause(ctx)
+	cancel := func() { cancelRun(nil) }
 	// On the way out, stop every lane, then give the tasks they run (a Mark,
 	// a fence, a health fix...) time to send their outcome: none of them
 	// is kept on disk for the next process.
@@ -248,6 +277,10 @@ func (a *Agent) Run(ctx context.Context) error {
 		}
 	}()
 	a.startEngines(ctx) // engines' background work (e.g. MongoDB's oplog copying)
+	// machine.go: another machine (or the control plane saying so) stops
+	// everything; the agent starts again held.
+	a.stopRun = cancelRun
+	go a.machineLoop(ctx, cancelRun)
 	go a.heartbeatLoop(ctx)
 	go a.fastLane(ctx)
 	go a.rewindHousekeeping(ctx)
@@ -304,6 +337,9 @@ func (a *Agent) Run(ctx context.Context) error {
 		}
 		task, err := a.client.claim(ctx)
 		if ctx.Err() != nil {
+			if cause := context.Cause(ctx); errors.Is(cause, ErrMachineHold) {
+				return cause
+			}
 			return nil
 		}
 		if isUnauthorized(err) {
@@ -320,6 +356,9 @@ func (a *Agent) Run(ctx context.Context) error {
 		}
 		select {
 		case <-ctx.Done():
+			if cause := context.Cause(ctx); errors.Is(cause, ErrMachineHold) {
+				return cause
+			}
 			return nil
 		case <-time.After(backoff):
 		}
@@ -443,6 +482,7 @@ func (a *Agent) heartbeatLoop(ctx context.Context) {
 			}
 		}
 		req := protocol.HeartbeatRequest{Hostname: hostname, AgentVersion: Version, Platform: release.Platform(), Mode: a.cfg.Mode}
+		req.Machine = a.currentMachine() // machine.go
 		timed("archiving", func() { req.Archivers = a.archiverStats(ctx) })
 		req.Update = a.updateReport()                            // container_update.go
 		req.Features = []string{protocol.FeatureDBAdminVerifier, // dbadmin.go: a new owner from the requester's verifier
@@ -491,6 +531,11 @@ func (a *Agent) heartbeatLoop(ctx context.Context) {
 		}
 		if err != nil && ctx.Err() == nil {
 			a.log.Warn("heartbeat failed", "err", err)
+		} else if err == nil && resp.Machine != nil && resp.Machine.Hold && a.stopRun != nil {
+			// Another machine is this server (machine.go): nothing else in
+			// the answer is for this one.
+			a.onMachineInstruction(resp.Machine, a.stopRun)
+			return
 		} else if err == nil {
 			a.mu.Lock()
 			a.watched = resp.Databases
