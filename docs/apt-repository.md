@@ -68,6 +68,9 @@ environment variable `ROWSAFE_APT_KEY_FINGERPRINT`, and `scripts/apt-repo.sh`
 refuses any other key. The public key is committed as
 `deploy/deb/rowsafe-archive-keyring.asc`.
 
+The current key (RSA 4096, made 2026-12-02, no expiry) has the fingerprint
+`D993 AC20 A219 BA72 C5F4  63DD BB3C D658 A912 3BE1`.
+
 Made once by a maintainer, piped straight into the stores (never printed):
 
 ```sh
