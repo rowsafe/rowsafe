@@ -95,8 +95,8 @@ func TestFingerprintSources(t *testing.T) {
 	if strings.Contains(f.IDs[protocol.MachineKindCloud], "i-0abc123") || len(f.IDs[protocol.MachineKindCloud]) != 32 {
 		t.Fatalf("identities must be hashed: %q", f.IDs[protocol.MachineKindCloud])
 	}
-	if f.Key() != "cloud:"+f.IDs[protocol.MachineKindCloud] {
-		t.Fatalf("key %q, want the cloud identity first", f.Key())
+	if f.Key() != "container:"+f.IDs[protocol.MachineKindContainer] || f.BootID != "" {
+		t.Fatalf("key %q, want the container first (an agent in a container is its own machine)", f.Key())
 	}
 	if len(f.MACs) != 1 || f.MachineID == "" || len(f.Addresses) != 1 || f.Addresses[0] != "203.0.113.10" {
 		t.Fatalf("supporting signals: %+v", f)
@@ -181,7 +181,7 @@ func TestMachineVerdict(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := a.heldNow()
-	if h == nil || h.Reason != protocol.HeldOtherMachine || h.Recorded == nil || h.Recorded.IDs[protocol.MachineKindContainer] == "" {
+	if h == nil || h.Reason != protocol.HeldUnverified || h.Recorded == nil || h.Recorded.IDs[protocol.MachineKindContainer] == "" {
 		t.Fatalf("a copy isn't held: %+v", h)
 	}
 	if _, err := os.Stat(a.cfg.MachineHeldPath()); err != nil {
@@ -230,7 +230,7 @@ func TestEnrollingRecordsTheMachineAfresh(t *testing.T) {
 	if err := a.saveMachineRecord(old); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.setHeld(&protocol.MachineHeld{Reason: protocol.HeldOtherMachine}); err != nil {
+	if err := a.setHeld(&protocol.MachineHeld{Reason: protocol.HeldUnverified}); err != nil {
 		t.Fatal(err)
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -309,7 +309,7 @@ func TestRunHeld(t *testing.T) {
 		t.Fatalf("heartbeats %d, claims %d", len(fc.heartbeats), fc.claims)
 	}
 	hb := fc.heartbeats[0]
-	if hb.Held == nil || hb.Held.Reason != protocol.HeldOtherMachine || hb.Machine.Key() != a.currentMachine().Key() ||
+	if hb.Held == nil || hb.Held.Reason != protocol.HeldUnverified || hb.Machine.Key() != a.currentMachine().Key() ||
 		len(hb.Archivers) != 0 || hb.Storage != nil {
 		t.Fatalf("held heartbeat: %+v", hb)
 	}
@@ -319,9 +319,20 @@ func TestRunHeld(t *testing.T) {
 	if a.watchedDatabases() != nil {
 		t.Fatal("a held agent took the databases from the answer")
 	}
-	// A person decided this machine is the server's new home.
-	fc.answer = &protocol.MachineInstruction{Bind: a.currentMachine().IDs[protocol.MachineKindContainer]}
-	fc.answer.Bind = "container:" + fc.answer.Bind
+	// The original is alive: a copy. It holds on, and says so.
+	fc.answer = &protocol.MachineInstruction{Hold: true}
+	fc.mu.Unlock()
+	hctx, cancel = context.WithTimeout(ctx, 100*time.Millisecond)
+	if err := a.runHeld(hctx); err != nil {
+		t.Fatalf("runHeld while a copy: %v", err)
+	}
+	cancel()
+	if a.heldNow().Reason != protocol.HeldCopy || a.loadHeld().Reason != protocol.HeldCopy {
+		t.Fatalf("hold after the control plane's answer: %+v", a.heldNow())
+	}
+	// The original stopped: the server moved here, and carries on.
+	fc.mu.Lock()
+	fc.answer = &protocol.MachineInstruction{Bind: "container:" + a.currentMachine().IDs[protocol.MachineKindContainer]}
 	fc.mu.Unlock()
 	if err := a.runHeld(ctx); !errors.Is(err, ErrMachineRelease) {
 		t.Fatalf("runHeld after the decision: %v", err)
@@ -349,7 +360,7 @@ func TestControlPlaneHold(t *testing.T) {
 		t.Fatal("an answer without a hold stopped the agent")
 	}
 	a.onMachineInstruction(&protocol.MachineInstruction{Hold: true}, func(err error) { stopped = err })
-	if !errors.Is(stopped, ErrMachineHold) || a.heldNow() == nil || a.heldNow().Reason != protocol.HeldByControlPlane {
+	if !errors.Is(stopped, ErrMachineHold) || a.heldNow() == nil || a.heldNow().Reason != protocol.HeldCopy {
 		t.Fatalf("the control plane's hold: %v %+v", stopped, a.heldNow())
 	}
 	// It survives a restart on the same machine: only the control plane
@@ -360,6 +371,9 @@ func TestControlPlaneHold(t *testing.T) {
 	held := a.heldNow()
 	if rel, _ := a.heldAnswer(nil, held, a.currentMachine()); rel {
 		t.Fatal("an older control plane's silence ended the hold")
+	}
+	if rel, _ := a.heldAnswer(&protocol.MachineInstruction{Wait: true}, held, a.currentMachine()); rel {
+		t.Fatal("ended while the control plane can't tell yet")
 	}
 	if rel, _ := a.heldAnswer(&protocol.MachineInstruction{Hold: true}, held, a.currentMachine()); rel {
 		t.Fatal("ended while the control plane still holds")
@@ -402,5 +416,54 @@ func TestNativeArchiveCommandIsGuarded(t *testing.T) {
 	}
 	if !strings.HasPrefix(cmd, "test ! -e /var/lib/rowsafe/machine-held && ") || !a.ownArchiveCommand(db)(cmd) {
 		t.Fatalf("archive_command %q", cmd)
+	}
+}
+
+// The same machine after an upgrade: the strongest identity decides, the
+// others take their new values.
+func TestMachineUpgradeIsTheSameMachine(t *testing.T) {
+	m := newFakeMachine(t)
+	m.write(t, "/run/cloud-init/instance-data.json", `{"v1": {"instance_id": "12345"}}`)
+	m.write(t, "/run/rowsafe-machine/product_uuid", "4c4c4544-0042-3510-8052-b4c04f4e4b32")
+	m.write(t, "/sys/class/net/eth0/address", "52:54:00:12:34:56\n")
+	a := machineAgent(t, m)
+	ctx := context.Background()
+	if err := a.machineStart(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	// A resize: new firmware UUID, new network card, new IP; same instance.
+	m.write(t, "/run/rowsafe-machine/product_uuid", "9c9c9544-0042-3510-8052-b4c04f4e4b99")
+	m.write(t, "/sys/class/net/eth0/address", "52:54:00:aa:bb:cc\n")
+	m.addrs = []string{"192.0.2.44/24"}
+	if err := a.machineStart(ctx, true); err != nil || a.heldNow() != nil {
+		t.Fatalf("after a resize: held %+v, err %v", a.heldNow(), err)
+	}
+	rec, _ := a.loadMachineRecord()
+	if rec.Fingerprint.IDs[protocol.MachineKindDMI] != a.currentMachine().IDs[protocol.MachineKindDMI] {
+		t.Fatal("the new firmware UUID wasn't recorded")
+	}
+	// Another instance: another machine, whatever else matches.
+	m.write(t, "/run/cloud-init/instance-data.json", `{"v1": {"instance_id": "67890"}}`)
+	if err := a.machineStart(ctx, true); err != nil || a.heldNow() == nil {
+		t.Fatalf("another instance isn't held: %v", err)
+	}
+}
+
+// Without an account no control plane can tell a move from a copy: the
+// agent carries on, on the new machine.
+func TestMachineNoAccountCarriesOn(t *testing.T) {
+	m := newFakeMachine(t)
+	m.container(t, ctrA)
+	a := machineAgent(t, m)
+	a.cfg.ControlURL = protocol.LocalControlURL
+	if err := a.machineStart(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	m.container(t, ctrB)
+	if err := a.machineStart(context.Background(), true); err != nil || a.heldNow() != nil {
+		t.Fatalf("held %+v, err %v", a.heldNow(), err)
+	}
+	if rec, _ := a.loadMachineRecord(); !rec.Fingerprint.MatchesKey("container:"+a.currentMachine().IDs[protocol.MachineKindContainer]) || len(rec.History) != 1 {
+		t.Fatalf("record %+v", rec)
 	}
 }

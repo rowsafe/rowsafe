@@ -531,7 +531,7 @@ func (a *Agent) heartbeatLoop(ctx context.Context) {
 		}
 		if err != nil && ctx.Err() == nil {
 			a.log.Warn("heartbeat failed", "err", err)
-		} else if err == nil && resp.Machine != nil && resp.Machine.Hold && a.stopRun != nil {
+		} else if err == nil && resp.Machine != nil && (resp.Machine.Hold || resp.Machine.Wait) && a.stopRun != nil {
 			// Another machine is this server (machine.go): nothing else in
 			// the answer is for this one.
 			a.onMachineInstruction(resp.Machine, a.stopRun)

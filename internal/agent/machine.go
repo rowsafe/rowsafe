@@ -156,6 +156,9 @@ func (a *Agent) fingerprint(ctx context.Context) *protocol.MachineFingerprint {
 	if id := read("/etc/machine-id"); id != "" {
 		f.MachineID = hashID("machine-id", id)
 	}
+	if id := read("/proc/sys/kernel/random/boot_id"); id != "" {
+		f.BootID = hashID("boot", id)
+	}
 	f.MACs = macs(filepath.Join(src.root, "/sys/class/net"))
 	if addrs, err := src.addrs(); err == nil {
 		for _, ad := range addrs {
@@ -408,7 +411,7 @@ func (a *Agent) loadHeld() *protocol.MachineHeld {
 	if json.Unmarshal(data, &h) != nil || h.Reason == "" {
 		// Unreadable, but there: archive_command's guard holds, so the
 		// agent does too.
-		h = protocol.MachineHeld{Reason: protocol.HeldOtherMachine, Since: a.machineSrc().now().UTC()}
+		h = protocol.MachineHeld{Reason: protocol.HeldUnverified, Since: a.machineSrc().now().UTC()}
 	}
 	return &h
 }
@@ -448,10 +451,12 @@ func (a *Agent) touchSeen() {
 	}
 }
 
-// machineVerdict compares the machine with the record. held is nil on the
-// server's own machine (or when nothing tells), and the record is brought
-// up to date: an identity kind found for the first time is added, the
-// addresses and network cards are the newest.
+// machineVerdict compares the machine with the record (the strongest
+// identity both have decides). held is nil on the server's own machine (or
+// when nothing tells), and the record is brought up to date: identities
+// found for the first time are added, weaker ones that changed under the
+// same strongest one (a new firmware UUID after a resize) take their new
+// values, the addresses and network cards are the newest.
 func (a *Agent) machineVerdict(cur *protocol.MachineFingerprint) (*protocol.MachineHeld, error) {
 	rec, err := a.loadMachineRecord()
 	if err != nil {
@@ -463,7 +468,7 @@ func (a *Agent) machineVerdict(cur *protocol.MachineFingerprint) (*protocol.Mach
 	}
 	same, known := protocol.SameMachine(&rec.Fingerprint, cur)
 	if known && !same {
-		return &protocol.MachineHeld{Reason: protocol.HeldOtherMachine, Since: a.machineSrc().now().UTC(),
+		return &protocol.MachineHeld{Reason: protocol.HeldUnverified, Since: a.machineSrc().now().UTC(),
 			Recorded: rec.Fingerprint.IDsOnly()}, nil
 	}
 	changed := false
@@ -471,10 +476,17 @@ func (a *Agent) machineVerdict(cur *protocol.MachineFingerprint) (*protocol.Mach
 		rec.Fingerprint.IDs = map[string]string{}
 	}
 	for k, v := range cur.IDs {
-		if rec.Fingerprint.IDs[k] == "" && v != "" {
+		if v != "" && rec.Fingerprint.IDs[k] != v {
+			if rec.Fingerprint.IDs[k] != "" {
+				a.log.Info("an identity of this machine changed under the same machine (an upgrade): recorded", "kind", k)
+			}
 			rec.Fingerprint.IDs[k] = v
 			changed = true
 		}
+	}
+	if rec.Fingerprint.BootID != cur.BootID {
+		rec.Fingerprint.BootID = cur.BootID
+		changed = true
 	}
 	if !slices.Equal(rec.Fingerprint.Addresses, cur.Addresses) {
 		if len(rec.Fingerprint.Addresses) > 0 {
@@ -510,13 +522,25 @@ func (a *Agent) machineStart(ctx context.Context, enrolled bool) error {
 		return err
 	}
 	switch {
+	case verdict != nil && a.noAccount():
+		// Without an account there is no control plane to tell a move
+		// from a copy beside its original: carry on here.
+		a.log.Warn("this server's disk runs on another machine than the one it was set up on; without an account "+
+			"Rowsafe can't check whether the original still runs, so it carries on here. Never run both: they share one backup history.",
+			"recorded_machine", verdict.Recorded.IDString(), "this_machine", cur.IDString())
+		if err := a.rebindMachine(cur); err != nil {
+			return err
+		}
 	case verdict != nil:
-		if prev != nil && prev.Reason == protocol.HeldOtherMachine {
+		if prev != nil {
 			verdict.Since = prev.Since
+			if prev.Reason == protocol.HeldCopy {
+				verdict.Reason = prev.Reason // the control plane said so: it says when it's over
+			}
 		}
 		a.logHold(verdict, cur)
 		return a.setHeld(verdict)
-	case prev != nil && prev.Reason == protocol.HeldByControlPlane:
+	case prev != nil && prev.Reason == protocol.HeldCopy:
 		// Only the control plane ends its own hold (an answer without it).
 		a.machine.mu.Lock()
 		a.machine.held = prev
@@ -532,11 +556,23 @@ func (a *Agent) machineStart(ctx context.Context, enrolled bool) error {
 	return nil
 }
 
+// noAccount: the agent's control plane is its own, on this server
+// (internal/localcp).
+func (a *Agent) noAccount() bool {
+	_, ok := protocol.LocalSocket(a.cfg.ControlURL)
+	return ok
+}
+
 func (a *Agent) logHold(h *protocol.MachineHeld, cur *protocol.MachineFingerprint) {
-	a.log.Error("this server is a copy running on another machine than the one it was set up on, "+
-		"so it holds: no tasks, backups, Proof or WAL archiving from here, so it can't touch the original's backups. "+
-		"PostgreSQL keeps its WAL until a person decides in the Rowsafe dashboard.",
-		"reason", h.Reason, "recorded_machine", h.Recorded.IDString(), "this_machine", cur.IDString())
+	if h.Reason == protocol.HeldCopy {
+		a.log.Error("the server's own machine is running elsewhere: this is a copy, so it holds (no tasks, backups, Proof or WAL "+
+			"archiving from here) and can't touch the original's backups. PostgreSQL keeps its WAL.",
+			"recorded_machine", h.Recorded.IDString(), "this_machine", cur.IDString())
+		return
+	}
+	a.log.Warn("this server runs on another machine than the one it was set up on: asking Rowsafe whether the original "+
+		"still runs (a copy) or not (the server moved here). No tasks or WAL archiving until it answers; PostgreSQL keeps its WAL.",
+		"recorded_machine", h.Recorded.IDString(), "this_machine", cur.IDString())
 }
 
 func (a *Agent) heldNow() *protocol.MachineHeld {
@@ -556,7 +592,8 @@ func (a *Agent) machineKey() string { return a.currentMachine().IDString() }
 
 // machineLoop compares the machine while the agent runs and keeps the seen
 // file fresh. On another machine (which takes a live migration that changes
-// the identity: rare) it stops the agent, which starts again held.
+// the identity: rare) it stops the agent, which starts again and asks the
+// control plane.
 func (a *Agent) machineLoop(ctx context.Context, stop func(error)) {
 	t := time.NewTicker(machineCheckEvery)
 	defer t.Stop()
@@ -576,6 +613,12 @@ func (a *Agent) machineLoop(ctx context.Context, stop func(error)) {
 			a.touchSeen() // the record is unreadable, not different
 			continue
 		}
+		if verdict != nil && a.noAccount() {
+			if err := a.rebindMachine(cur); err != nil {
+				a.log.Warn("recording the machine failed", "err", err)
+			}
+			continue
+		}
 		if verdict != nil {
 			a.logHold(verdict, cur)
 			if err := a.setHeld(verdict); err != nil {
@@ -591,33 +634,33 @@ func (a *Agent) machineLoop(ctx context.Context, stop func(error)) {
 }
 
 // onMachineInstruction applies the control plane's answer in a running,
-// unheld agent: a hold stops it (it starts again held).
+// unheld agent: a hold (the server's machine is alive elsewhere: a copy
+// whose disk was made before its agent recorded a machine) stops it, and it
+// starts again held.
 func (a *Agent) onMachineInstruction(in *protocol.MachineInstruction, stop func(error)) {
-	if in == nil {
+	if in == nil || (!in.Hold && !in.Wait) {
 		return
 	}
 	cur := a.currentMachine()
-	if in.Bind != "" && cur.MatchesKey(in.Bind) {
-		return // already this machine's
+	h := &protocol.MachineHeld{Reason: protocol.HeldCopy, Since: a.machineSrc().now().UTC()}
+	if !in.Hold {
+		h.Reason = protocol.HeldUnverified
 	}
-	if in.Hold {
-		h := &protocol.MachineHeld{Reason: protocol.HeldByControlPlane, Since: a.machineSrc().now().UTC()}
-		if rec, err := a.loadMachineRecord(); err == nil && rec != nil {
-			h.Recorded = rec.Fingerprint.IDsOnly()
-		}
-		a.log.Error("the control plane says another machine is this server: holding (no tasks, backups, Proof or WAL archiving) "+
-			"until a person decides in the Rowsafe dashboard", "this_machine", cur.Key())
-		if err := a.setHeld(h); err != nil {
-			a.log.Error("writing the hold failed", "err", err)
-		}
-		stop(ErrMachineHold)
+	if rec, err := a.loadMachineRecord(); err == nil && rec != nil {
+		h.Recorded = rec.Fingerprint.IDsOnly()
 	}
+	a.logHold(h, cur)
+	if err := a.setHeld(h); err != nil {
+		a.log.Error("writing the hold failed", "err", err)
+	}
+	stop(ErrMachineHold)
 }
 
-// runHeld is the agent while it holds: a heartbeat with the machine and
-// the hold every period, nothing else. It returns ErrMachineRelease when
-// the hold ends (a person decided this machine is the server's home, or
-// the agent is back on its own machine), so the agent starts afresh.
+// runHeld is the agent while it holds or waits for the control plane: a
+// heartbeat with the machine and the hold every period, nothing else. It
+// returns ErrMachineRelease when the hold ends (the server moved here, the
+// original stopped, or the agent is back on its own machine), so the agent
+// starts afresh.
 func (a *Agent) runHeld(ctx context.Context) error {
 	hostname, _ := os.Hostname()
 	if a.updater != nil {
@@ -636,9 +679,9 @@ func (a *Agent) runHeld(ctx context.Context) error {
 		a.machine.mu.Lock()
 		a.machine.current = cur
 		a.machine.mu.Unlock()
-		// Back on the recorded machine (the disk went back): the local
-		// hold is over. The control plane's is its own to end.
-		if held.Reason == protocol.HeldOtherMachine {
+		// Back on the recorded machine (the disk went back): the wait is
+		// over. The control plane's hold is its own to end.
+		if held.Reason == protocol.HeldUnverified {
 			if v, err := a.machineVerdict(cur); err == nil && v == nil {
 				a.log.Info("this server is on its own machine again: no longer holding")
 				if err := a.setHeld(nil); err != nil {
@@ -678,17 +721,29 @@ func (a *Agent) runHeld(ctx context.Context) error {
 // heldAnswer applies the control plane's answer to a held agent. It
 // reports whether the hold is over.
 func (a *Agent) heldAnswer(in *protocol.MachineInstruction, held *protocol.MachineHeld, cur *protocol.MachineFingerprint) (bool, error) {
-	if in != nil && in.Bind != "" && cur.MatchesKey(in.Bind) {
-		a.log.Info("a person decided this machine is the server's home now: recording it and no longer holding", "machine", in.Bind)
-		return true, a.rebindMachine(cur)
+	switch {
+	case in == nil, in.Wait && !in.Hold:
+		// An older control plane can't tell a move from a copy; a newer
+		// one can't tell yet.
+		return false, nil
+	case in.Hold:
+		if held.Reason != protocol.HeldCopy {
+			h := *held
+			h.Reason = protocol.HeldCopy
+			a.logHold(&h, cur)
+			return false, a.setHeld(&h)
+		}
+		return false, nil
+	case in.Bind != "" && !cur.MatchesKey(in.Bind):
+		return false, nil // not this machine
 	}
-	// An answer without the hold, from a control plane that knows
-	// machines (it answered about this one), ends the control plane's
-	// hold. Older control planes never answer about machines: their
-	// silence ends nothing.
-	if in != nil && !in.Hold && held.Reason == protocol.HeldByControlPlane {
-		a.log.Info("the control plane no longer says another machine is this server: no longer holding")
-		return true, a.setHeld(nil)
+	// The server moved here (Bind), or the control plane sees no other
+	// machine alive: this machine is the server's now.
+	a.log.Info("the server's former machine isn't running: this machine is the server's now, carrying on with the same backups")
+	if rec, err := a.loadMachineRecord(); err == nil && rec != nil {
+		if same, known := protocol.SameMachine(&rec.Fingerprint, cur); !known || same {
+			return true, a.setHeld(nil)
+		}
 	}
-	return false, nil
+	return true, a.rebindMachine(cur)
 }

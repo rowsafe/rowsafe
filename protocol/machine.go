@@ -10,19 +10,27 @@ import (
 // Cloned servers. A server's agent is known to the control plane only by
 // its token (/etc/rowsafe/agent.env), so a copy of the server's disk booted
 // on another machine (a disk image, a snapshot, a cloned VM) reports as the
-// same server. If both ran their backups, both would push WAL into the same
-// repository and break its restore chain. So the agent records the machine
-// it runs on, and when it finds itself on another one it holds: no tasks,
-// no backups, no Proof, no WAL pushed (archive_command's guard), until a
-// person decides what the copy is.
+// same server. If both pushed WAL into the same repository, its restore
+// chain would break. So the agent records the machine it runs on. On
+// another machine it waits for the control plane, pushing nothing
+// (archive_command's guard) and running no tasks:
 //
-// Stage 1 (this file): the fingerprint, the hold and the alert. Later the
-// control plane answers with a decision (MachineInstruction.Bind for "this
-// is its new home"; a new identity for "it's a separate server").
+//   - the recorded machine is silent (the server moved: a snapshot on a
+//     bigger machine, the old one stopped): the control plane binds the
+//     server to the new machine (MachineInstruction.Bind) and it carries on,
+//     same backups, nothing to alert;
+//   - the recorded machine is alive too: this is a copy running beside it.
+//     It holds (MachineInstruction.Hold) and people are told.
+//
+// The same machine after an upgrade (resize, reboot, new IP, OS or
+// PostgreSQL upgrade) is the same machine: the strongest identity both
+// fingerprints have decides, and the rest is only recorded.
 
-// Machine identity kinds, strongest first. Two fingerprints are compared on
-// the kinds both have: any of them differing means another machine; none in
-// common means the agent can't tell (it never holds on that alone).
+// Machine identity kinds. Two fingerprints are compared on the strongest
+// kind both have (machineKinds): it alone decides, so a firmware UUID that
+// changed under the same cloud instance (a resize) is still the same
+// machine. None in common: nobody can tell (never treated as another
+// machine).
 const (
 	// MachineKindCloud is the cloud instance ID (cloud-init's instance
 	// data, or the provider's metadata service).
@@ -52,6 +60,10 @@ type MachineFingerprint struct {
 	// Addresses are the machine's own IP addresses (informative: a new IP
 	// on the same machine is recorded, never treated as another machine).
 	Addresses []string `json:"addresses,omitempty"`
+	// BootID is this boot's ID (/proc/sys/kernel/random/boot_id), hashed:
+	// a machine has one at a time, so two alternating in heartbeats are two
+	// machines, even ones with no identity above.
+	BootID string `json:"boot_id,omitempty"`
 }
 
 // Key is the fingerprint's identity as one string, the strongest kind
@@ -69,25 +81,20 @@ func (f *MachineFingerprint) Key() string {
 	return ""
 }
 
-// SameMachine compares two fingerprints on the identity kinds both have.
-// known is false when they have none in common: nothing says whether it is
-// the same machine (the agent then carries on, and records what it found).
+// SameMachine compares two fingerprints on the strongest identity kind both
+// have. known is false when they have none in common: nothing says whether
+// it is the same machine (treated as the same, and recorded).
 func SameMachine(a, b *MachineFingerprint) (same, known bool) {
 	if a == nil || b == nil {
 		return false, false
 	}
-	same = true
-	for k, v := range a.IDs {
-		w, ok := b.IDs[k]
-		if v == "" || !ok || w == "" {
-			continue
-		}
-		known = true
-		if v != w {
-			same = false
+	for _, k := range machineKinds {
+		v, w := a.IDs[k], b.IDs[k]
+		if v != "" && w != "" {
+			return v == w, true
 		}
 	}
-	return same && known, known
+	return false, false
 }
 
 // MatchesKey reports whether f has the identity key (MachineFingerprint.Key
@@ -106,8 +113,10 @@ func (f *MachineFingerprint) MatchesKey(key string) bool {
 	return false
 }
 
-// machineKinds are the identity kinds, strongest first.
-var machineKinds = []string{MachineKindCloud, MachineKindDMI, MachineKindContainer}
+// machineKinds are the identity kinds, strongest first. An agent inside a
+// container (native mode) is its own machine: the container comes first, the
+// cloud instance and firmware it shares with its neighbours after.
+var machineKinds = []string{MachineKindContainer, MachineKindCloud, MachineKindDMI}
 
 // IDString is all of f's identities as one string ("cloud:ab12,dmi:cd34"),
 // strongest first: what MachineHeader carries.
@@ -158,8 +167,11 @@ func (f *MachineFingerprint) Distinguishing(home *MachineFingerprint) string {
 	}
 	for _, k := range machineKinds {
 		v, w := f.IDs[k], home.IDs[k]
-		if v != "" && w != "" && v != w {
-			return k + ":" + v
+		if v != "" && w != "" {
+			if v != w {
+				return k + ":" + v
+			}
+			return ""
 		}
 	}
 	return ""
@@ -173,13 +185,13 @@ func (f *MachineFingerprint) HasKindOf(key string) bool {
 
 // Reasons an agent holds (MachineHeld.Reason).
 const (
-	// HeldOtherMachine: the agent found itself on another machine than the
-	// one it recorded.
-	HeldOtherMachine = "other_machine"
-	// HeldByControlPlane: the control plane said another machine is this
-	// server (MachineInstruction.Hold), e.g. a copy made before its agent
-	// recorded its machine.
-	HeldByControlPlane = "control_plane"
+	// HeldUnverified: the agent found itself on another machine than the
+	// one it recorded, and waits for the control plane: a move carries on
+	// (Bind), a copy beside a live original holds (Hold).
+	HeldUnverified = "unverified"
+	// HeldCopy: the control plane said the server's machine is alive
+	// elsewhere (MachineInstruction.Hold): this is a copy.
+	HeldCopy = "copy"
 )
 
 // MachineHeld is an agent's hold, in its heartbeat.
@@ -187,8 +199,8 @@ type MachineHeld struct {
 	Reason string    `json:"reason"` // Held*
 	Since  time.Time `json:"since"`
 	// Recorded is the machine the agent recorded as its home (identities
-	// only), nil for HeldByControlPlane without one. A control plane that
-	// hears from the copy first binds the server to it, not to the copy.
+	// only), nil when it had none. A control plane that hears from the copy
+	// first binds the server to it, not to the copy.
 	Recorded *MachineFingerprint `json:"recorded,omitempty"`
 }
 
@@ -196,38 +208,50 @@ type MachineHeld struct {
 // agents send neither field; older control planes ignore both.
 type MachineHeartbeat struct {
 	Machine *MachineFingerprint `json:"machine,omitempty"`
-	// Held is set while the agent holds: it then runs nothing but this
-	// heartbeat (no tasks, backups, Proof, WAL pushes or monitoring), and
-	// the rest of the request is empty.
+	// Held is set while the agent holds or waits for the control plane's
+	// verdict: it then runs nothing but this heartbeat (no tasks, backups,
+	// Proof, WAL pushes or monitoring), and the rest of the request is
+	// empty.
 	Held *MachineHeld `json:"held,omitempty"`
 }
 
-// MachineInstruction is the control plane's answer about the machine.
+// MachineInstruction is the control plane's answer about the machine. An
+// agent that reports its machine always gets one from a control plane that
+// knows machines; older control planes never send it.
 type MachineInstruction struct {
-	// Hold: this machine isn't the server's (the control plane knows
-	// another one). The agent holds until an answer without it.
+	// Hold: the server's machine is alive elsewhere: this is a copy. The
+	// agent holds until an answer without it.
 	Hold bool `json:"hold,omitempty"`
-	// Bind is a decision a person made: the machine that is now the
-	// server's home, as an identity only it has ("container:ef56", its
-	// Distinguishing identity). An agent on that machine (MatchesKey)
-	// records it and stops holding.
+	// Wait: the server's machine was heard from moments ago, and nothing
+	// tells yet whether it stopped (a move) or still runs (a copy): keep
+	// waiting, pushing nothing.
+	Wait bool `json:"wait,omitempty"`
+	// Bind: this machine is now the server's (it moved here), as an
+	// identity only it has ("container:ef56", its Distinguishing identity
+	// against the former one). An agent on that machine (MatchesKey)
+	// records it and carries on.
 	Bind string `json:"bind,omitempty"`
 }
 
 // MachineHeader carries the agent's machine identities (IDString) on every
-// request, so the
-// control plane refuses work (task claims, results) to a copy even if its
-// agent didn't hold.
+// request, so the control plane gives a copy no task even if its agent
+// didn't hold.
 const MachineHeader = "X-Rowsafe-Machine"
 
-// HostMachineCopy is a copy of a server seen on another machine, for the
-// dashboard (Host.MachineCopy).
+// HostMachineCopy is a second machine using a server's identity while the
+// server's own machine runs too, for the dashboard (Host.MachineCopy).
 type HostMachineCopy struct {
-	// IP is the address the copy's heartbeats came from.
+	// IP is the address the copy's heartbeats came from; OriginalIP the
+	// server's own machine's.
 	IP          string    `json:"ip,omitempty"`
+	OriginalIP  string    `json:"original_ip,omitempty"`
 	FirstSeenAt time.Time `json:"first_seen_at"`
 	LastSeenAt  time.Time `json:"last_seen_at"`
-	// Held: the copy's agent said it holds. The control plane gives a copy
-	// no work either way.
+	// Held: the copy's agent holds (it pushes no WAL and runs no task).
 	Held bool `json:"held"`
+	// Unattributed: two machines alternate on the identity but can't be
+	// told apart (agents too old to report their machine, or machines with
+	// no identity): neither holds by itself; updating the agent or turning
+	// the copy off stops it.
+	Unattributed bool `json:"unattributed,omitempty"`
 }

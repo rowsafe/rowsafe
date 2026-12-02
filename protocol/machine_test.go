@@ -18,6 +18,10 @@ func TestSameMachine(t *testing.T) {
 			fp(map[string]string{"dmi": "1", "container": "b"}), false, true},
 		{"a kind learned since", fp(map[string]string{"cloud": "1"}), fp(map[string]string{"cloud": "1", "dmi": "9"}), true, true},
 		{"nothing in common", fp(map[string]string{"cloud": "1"}), fp(map[string]string{"dmi": "1"}), false, false},
+		{"a resize: same instance, new firmware UUID", fp(map[string]string{"cloud": "1", "dmi": "a"}),
+			fp(map[string]string{"cloud": "1", "dmi": "b"}), true, true},
+		{"another instance, same firmware UUID", fp(map[string]string{"cloud": "1", "dmi": "a"}),
+			fp(map[string]string{"cloud": "2", "dmi": "a"}), false, true},
 		{"no identity", fp(nil), fp(map[string]string{"dmi": "1"}), false, false},
 		{"nil", nil, fp(map[string]string{"dmi": "1"}), false, false},
 	}
@@ -30,7 +34,7 @@ func TestSameMachine(t *testing.T) {
 
 func TestMachineKey(t *testing.T) {
 	f := &MachineFingerprint{IDs: map[string]string{"container": "c", "dmi": "d"}}
-	if f.Key() != "dmi:d" {
+	if f.Key() != "container:c" { // an agent in a container: the container is its machine
 		t.Fatalf("key %q", f.Key())
 	}
 	if !f.MatchesKey("container:c") || !f.MatchesKey("dmi:d") || f.MatchesKey("dmi:x") || f.MatchesKey("") {
@@ -64,7 +68,7 @@ func TestMachineHeartbeatCompatible(t *testing.T) {
 
 func TestMachineIDString(t *testing.T) {
 	f := &MachineFingerprint{IDs: map[string]string{"container": "c", "cloud": "a"}, MACs: []string{"m"}}
-	if f.IDString() != "cloud:a,container:c" {
+	if f.IDString() != "container:c,cloud:a" {
 		t.Fatalf("IDString %q", f.IDString())
 	}
 	g := ParseMachineIDs(f.IDString())
