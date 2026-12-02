@@ -72,6 +72,9 @@ type machineSources struct {
 	metadata func(ctx context.Context) string // the cloud metadata service's instance ID
 	addrs    func() ([]net.Addr, error)       // the machine's IP addresses
 	now      func() time.Time
+	// bootIDFile and initStatFile replace the guard's /proc files ("": the
+	// real ones).
+	bootIDFile, initStatFile string
 }
 
 func (a *Agent) machineSrc() machineSources {
@@ -100,7 +103,8 @@ func (a *Agent) archiveGuard() *pgbackrest.Guard {
 	if !filepath.IsAbs(a.cfg.StateDir) {
 		return nil
 	}
-	return &pgbackrest.Guard{HeldFile: a.cfg.MachineHeldPath(), SeenFile: a.cfg.MachineSeenPath()}
+	return &pgbackrest.Guard{HeldFile: a.cfg.MachineHeldPath(), SeenFile: a.cfg.MachineSeenPath(),
+		BootIDFile: a.machineSources.bootIDFile, InitStatFile: a.machineSources.initStatFile}
 }
 
 // ---- the fingerprint ----
@@ -428,16 +432,19 @@ func (a *Agent) setHeld(h *protocol.MachineHeld) error {
 	return writeFileAtomic(a.cfg.MachineHeldPath(), data, 0o600)
 }
 
-// touchSeen vouches for this machine to archive_command's guard.
+// touchSeen vouches for this boot of this machine to archive_command's
+// guard: the seen file holds the boot's key (pgbackrest.Guard.BootKey).
 func (a *Agent) touchSeen() {
-	p := a.cfg.MachineSeenPath()
-	now := time.Now()
-	if err := os.Chtimes(p, now, now); errors.Is(err, os.ErrNotExist) {
-		if f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
-			f.Close()
-		}
-	} else if err != nil {
-		a.log.Warn("touching the machine file archive_command checks failed", "path", p, "err", err)
+	g := a.archiveGuard()
+	if g == nil {
+		return
+	}
+	key := g.BootKey()
+	if cur, err := os.ReadFile(g.SeenFile); err == nil && string(cur) == key {
+		return
+	}
+	if err := writeFileAtomic(g.SeenFile, []byte(key), 0o600); err != nil {
+		a.log.Warn("writing the machine file archive_command checks failed", "path", g.SeenFile, "err", err)
 	}
 }
 

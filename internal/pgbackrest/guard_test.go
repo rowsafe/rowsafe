@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -19,7 +20,10 @@ func TestGuardedArchiveCommand(t *testing.T) {
 	if err := os.WriteFile(bin, []byte(fmt.Sprintf("#!/bin/sh\necho x >>%s\n", pushed)), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	g := &Guard{HeldFile: filepath.Join(dir, "state", "machine-held"), SeenFile: filepath.Join(dir, "state", "machine-seen")}
+	boot := filepath.Join(dir, "boot_id")
+	stat := filepath.Join(dir, "stat")
+	g := &Guard{HeldFile: filepath.Join(dir, "state", "machine-held"), SeenFile: filepath.Join(dir, "state", "machine-seen"),
+		BootIDFile: boot, InitStatFile: stat}
 	if err := os.MkdirAll(filepath.Dir(g.HeldFile), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -31,19 +35,27 @@ func TestGuardedArchiveCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !HasGuard(cmd) || HasGuard(plain) {
-		t.Fatal("HasGuard is wrong")
+	if !HasGuard(cmd) || HasGuard(plain) || strings.Contains(cmd, "'") {
+		t.Fatalf("guarded command %q", cmd)
 	}
 	pid := filepath.Join(data, "postmaster.pid")
-	touch := func(p string, at time.Time) {
+	write := func(p, content string, at time.Time) {
 		t.Helper()
-		if err := os.WriteFile(p, nil, 0o600); err != nil {
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.Chtimes(p, at, at); err != nil {
 			t.Fatal(err)
 		}
 	}
+	// This boot: a machine's kernel and its process 1 (a container has one
+	// of its own). The comm in parentheses has no space, as with init,
+	// systemd, docker-init.
+	setBoot := func(id, start string) {
+		write(boot, id+"\n", time.Now())
+		write(stat, "1 (init) S 0 1 1 0 -1 4194560 1 2 3 4 5 6 7 8 20 0 1 0 "+start+" 1000 200 18446744073709551615\n", time.Now())
+	}
+	vouch := func() { write(g.SeenFile, g.BootKey(), time.Now()) }
 	pushes := func() int {
 		b, _ := os.ReadFile(pushed)
 		return len(b) / 2
@@ -54,26 +66,37 @@ func TestGuardedArchiveCommand(t *testing.T) {
 		set        func()
 		wantPushed bool
 	}{
-		{"the agent vouched after PostgreSQL started", func() {
-			touch(pid, now.Add(-time.Minute))
-			touch(g.SeenFile, now)
+		{"the agent vouched for this boot", func() {
+			setBoot("b1", "42")
+			write(pid, "", now.Add(-time.Minute))
+			vouch()
+		}, true},
+		{"PostgreSQL restarted on the same boot: no wait", func() {
+			write(pid, "", now)
 		}, true},
 		{"held", func() {
-			touch(g.HeldFile, now)
+			write(g.HeldFile, "{}", now)
 		}, false},
 		{"held, long after the start", func() {
-			touch(pid, now.Add(-time.Hour))
+			write(pid, "", now.Add(-time.Hour))
 		}, false},
-		{"just started, not vouched for since (a copy's first moments)", func() {
+		{"another boot (a copy's first moments): waits for its agent", func() {
 			os.Remove(g.HeldFile)
-			touch(g.SeenFile, now.Add(-time.Hour))
-			touch(pid, now)
+			setBoot("b2", "42")
+			write(pid, "", now)
 		}, false},
-		{"just started, no seen file at all", func() {
+		{"another container on the same kernel: waits for its agent", func() {
+			setBoot("b1", "77")
+		}, false},
+		{"no seen file at all", func() {
 			os.Remove(g.SeenFile)
 		}, false},
 		{"started long ago and the agent never vouched (agent down): archiving goes on", func() {
-			touch(pid, now.Add(-(GuardWaitMinutes+2)*time.Minute))
+			write(pid, "", now.Add(-(GuardWaitMinutes+2)*time.Minute))
+		}, true},
+		{"the agent vouched for the new boot", func() {
+			write(pid, "", now)
+			vouch()
 		}, true},
 	}
 	for _, c := range cases {
@@ -84,6 +107,9 @@ func TestGuardedArchiveCommand(t *testing.T) {
 		if got != c.wantPushed || (err == nil) != c.wantPushed {
 			t.Fatalf("%s: pushed %v (err %v), want %v", c.name, got, err, c.wantPushed)
 		}
+	}
+	if k := g.BootKey(); k != "b1/77" {
+		t.Fatalf("BootKey %q", k)
 	}
 
 	// Rowsafe's own commands, guarded or not, are recognized; nothing else.
