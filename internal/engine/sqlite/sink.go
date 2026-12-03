@@ -224,7 +224,8 @@ func (s *shipper) sinkFailed(k *sink, err error) {
 
 func plainBucketError(err error) string {
 	msg := err.Error()
-	if strings.Contains(msg, "no such host") || strings.Contains(msg, "connection refused") || strings.Contains(msg, "timeout") {
+	if strings.Contains(msg, "no such host") || strings.Contains(msg, "connection refused") || strings.Contains(msg, "timeout") ||
+		strings.Contains(msg, "deadline exceeded") || strings.Contains(msg, "connection reset") {
 		return "can't reach your bucket: " + firstLine(msg)
 	}
 	return "uploading to your bucket failed: " + firstLine(msg)
@@ -262,14 +263,20 @@ func (s *shipper) noteCaughtUp(k *sink) {
 	}
 	poll = poll.UTC()
 	s.mu.Lock()
-	k.st.CaughtUpAt = &poll
 	due := k.st.CoveredSaved == nil || poll.Sub(*k.st.CoveredSaved) >= coveredEvery
+	if !due {
+		// The bucket took the last minute's record: caught up as of now.
+		// (While its writes fail, CoveredSaved stays behind, so this
+		// doesn't move and the failure shows as the newest event.)
+		k.st.CaughtUpAt = &poll
+	}
 	s.mu.Unlock()
 	if !due {
 		return
 	}
 	r, err := s.sinkRepo(k)
 	if err != nil {
+		s.sinkFailed(k, err)
 		return
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, time.Minute)
@@ -279,7 +286,8 @@ func (s *shipper) noteCaughtUp(k *sink) {
 		return
 	}
 	s.mu.Lock()
-	k.st.CoveredSaved = &poll
+	k.st.CoveredSaved, k.st.CaughtUpAt = &poll, &poll
+	k.st.LastError = "" // the bucket takes writes again
 	s.mu.Unlock()
 	s.saveSinks()
 }
@@ -304,7 +312,8 @@ func (s *shipper) archiverStats(name string) *protocol.ArchiverStats {
 	out.LastArchivedTime = last
 	switch {
 	case s.off != "":
-	case k.st.LastError != "":
+	case k.st.LastError != "" && (k.st.LastFailedAt == nil || last == nil || !last.After(*k.st.LastFailedAt)):
+		// Only while failing: a write that worked since clears it.
 		out.Error = k.st.LastError
 	case s.err != nil:
 		out.Error = s.err.Error()
