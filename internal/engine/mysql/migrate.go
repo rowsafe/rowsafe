@@ -215,7 +215,8 @@ func (s *server) migrateKey(ctx context.Context, m agent.MigrateEnv, log agent.T
 	if m.Phase == "" || m.Phase == protocol.MigratePhaseNew {
 		m.SetPhase(protocol.MigratePhaseReady)
 	}
-	res := &protocol.MigrateKeyResult{PublicKey: pub}
+	classicKey, pqKey := protocol.MigrateKeyFor(pub)
+	res := &protocol.MigrateKeyResult{PublicKey: classicKey, PublicKeyPQ: pqKey}
 	if conn, err := s.open(ctx); err == nil {
 		res.Target = s.migrateTarget(ctx, conn, "")
 		conn.Close()

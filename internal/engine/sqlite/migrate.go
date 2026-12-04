@@ -73,7 +73,8 @@ func (e *Engine) Migrate(ctx context.Context, env agent.EngineEnv, db protocol.D
 			m.SetPhase(protocol.MigratePhaseReady)
 		}
 		tl.Printf("made the key the source is sealed to; the private key stays on this server")
-		return &protocol.MigrateKeyResult{PublicKey: pub, Target: e.migrateTarget(ctx, db)}, nil
+		classicKey, pqKey := protocol.MigrateKeyFor(pub)
+		return &protocol.MigrateKeyResult{PublicKey: classicKey, PublicKeyPQ: pqKey, Target: e.migrateTarget(ctx, db)}, nil
 	case protocol.MigrateCheck:
 		return nilIfNil(e.migrateCheck(ctx, db, m, p, tl))
 	case protocol.MigrateSwitchover:

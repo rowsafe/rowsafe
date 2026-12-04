@@ -104,6 +104,8 @@ type SealedBox struct {
 	EphemeralKey string `json:"ephemeral_key"`
 	Nonce        string `json:"nonce"`
 	Ciphertext   string `json:"ciphertext"`
+	// KEMCiphertext is the ML-KEM-768 ciphertext (version 2, post-quantum).
+	KEMCiphertext string `json:"kem_ciphertext,omitempty"`
 }
 
 // KeyFingerprint is an agent key's fingerprint: the first 64 bits of
@@ -198,6 +200,9 @@ type StandbyHeartbeat struct {
 	// BoxKey is the agent's X25519 public key (base64). Agents without it
 	// can't take part in a standby.
 	BoxKey string `json:"box_key,omitempty"`
+	// BoxKEMKey is the agent's ML-KEM-768 encapsulation key (base64), for
+	// post-quantum handoffs. Agents without it get classic ones.
+	BoxKEMKey string `json:"box_kem_key,omitempty"`
 	// Addresses are the server's own IP addresses (no loopback or
 	// link-local), for pg_hba on a primary and for its standby to connect.
 	Addresses []string `json:"addresses,omitempty"`
@@ -372,6 +377,9 @@ type StandbyPrepareParams struct {
 	// agent refuses when they don't match.
 	RecipientKey         string `json:"recipient_key"`
 	RecipientFingerprint string `json:"recipient_fingerprint"`
+	// RecipientKEMKey is the standby agent's ML-KEM-768 key (BoxKEMKey),
+	// when it has one: the handoff is then post-quantum.
+	RecipientKEMKey string `json:"recipient_kem_key,omitempty"`
 	// StandbyAddresses are the standby server's IPs: pg_hba lets the
 	// replication role in from these only.
 	StandbyAddresses []string `json:"standby_addresses,omitempty"`

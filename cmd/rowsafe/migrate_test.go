@@ -46,7 +46,7 @@ func TestMigrateStartAndSwitch(t *testing.T) {
 	mux.HandleFunc("POST /v1/migrations", func(w http.ResponseWriter, r *http.Request) {
 		record(r)
 		f.m = protocol.Migration{ID: "mig_1", DatabaseName: "shop", Status: protocol.MigratePhaseReady,
-			PublicKey: e2e.PublicKeyString(agentKey.PublicKey()), TaskStatus: protocol.StatusSucceeded}
+			PublicKey: agentKey.PublicKeyString(), TaskStatus: protocol.StatusSucceeded}
 		j(w, f.m)
 	})
 	mux.HandleFunc("GET /v1/migrations/mig_1", func(w http.ResponseWriter, r *http.Request) { j(w, f.m) })
@@ -142,7 +142,7 @@ func TestMigrateStartSQLite(t *testing.T) {
 	var gotSource string
 	var started protocol.StartMigrationRequest
 	m := protocol.Migration{ID: "mig_2", DatabaseName: "app", Engine: protocol.EngineSQLite, Status: protocol.MigratePhaseReady,
-		PublicKey: e2e.PublicKeyString(agentKey.PublicKey()), TaskStatus: protocol.StatusSucceeded}
+		PublicKey: agentKey.PublicKeyString(), TaskStatus: protocol.StatusSucceeded}
 	j := func(w http.ResponseWriter, v any) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(v)

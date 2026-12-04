@@ -42,8 +42,10 @@ type MigrateEnv struct {
 // MigrateKeyFile is the migration's private key (in MigrateEnv.Dir).
 const migrateKeyFile = "key"
 
-// MigratePublicKey makes (or, on a retry, reads) the migration's P-256 key
-// pair in dir and returns the public key the source is sealed to.
+// MigratePublicKey makes (or, on a retry, reads) the migration's key pair
+// (P-256 and ML-KEM-768; a key made before post-quantum boxes is P-256
+// only) in dir and returns the public key the source is sealed to
+// (protocol.MigrateKeyFor splits it for MigrateKeyResult).
 func MigratePublicKey(dir string) (string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
@@ -54,7 +56,7 @@ func MigratePublicKey(dir string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("reading the migration key: %w", err)
 		}
-		return e2e.PublicKeyString(k.PublicKey()), nil
+		return k.PublicKeyString(), nil
 	}
 	k, err := e2e.GenerateKey()
 	if err != nil {
@@ -63,7 +65,7 @@ func MigratePublicKey(dir string) (string, error) {
 	if err := writeFileAtomic(keyPath, []byte(e2e.MarshalPrivateKey(k)), 0o600); err != nil {
 		return "", err
 	}
-	return e2e.PublicKeyString(k.PublicKey()), nil
+	return k.PublicKeyString(), nil
 }
 
 // OpenMigrateSource opens the sealed source connection string with the

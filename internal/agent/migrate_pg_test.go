@@ -182,7 +182,7 @@ func TestMigratePostgres(t *testing.T) {
 		return &box
 	}
 	browser, _ := e2e.GenerateKey()
-	browserKey := e2e.PublicKeyString(browser.PublicKey())
+	browserKey := browser.PublicKeyString()
 	openCreds := func(id string, box *e2e.Box) string {
 		t.Helper()
 		if box == nil {

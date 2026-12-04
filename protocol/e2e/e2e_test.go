@@ -14,8 +14,8 @@ func TestSealOpen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pub, err := ParsePublicKey(PublicKeyString(k.PublicKey()))
-	if err != nil {
+	pub, err := ParsePublicKey(k.PublicKeyString())
+	if err != nil || pub.KEM == nil {
 		t.Fatal(err)
 	}
 	msg := []byte("postgres://doadmin:s3cr3t@db-1.db.ondigitalocean.com:25060/defaultdb?sslmode=require")
@@ -23,7 +23,7 @@ func TestSealOpen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !box.Valid() || strings.Contains(box.CT, "s3cr3t") {
+	if !box.Valid() || !box.PostQuantum() || strings.Contains(box.CT, "s3cr3t") {
 		t.Fatalf("box = %+v", box)
 	}
 	got, err := Open(k, info, []byte("source:mig_1"), box)
@@ -48,8 +48,43 @@ func TestSealOpen(t *testing.T) {
 	}
 	// Keys survive a round trip to disk.
 	k2, err := ParsePrivateKey(MarshalPrivateKey(k))
-	if err != nil || !k2.Equal(k) {
+	if err != nil || k2.PublicKeyString() != k.PublicKeyString() {
 		t.Fatalf("ParsePrivateKey: %v", err)
+	}
+	// A box with another ML-KEM ciphertext doesn't open.
+	again, _ := Seal(pub, info, []byte("source:mig_1"), msg)
+	swapped := box
+	swapped.KCT = again.KCT
+	if _, err := Open(k, info, []byte("source:mig_1"), swapped); err == nil {
+		t.Error("opened with a swapped ML-KEM ciphertext")
+	}
+	// A P-256-only view can't open it.
+	if _, err := Open(&Key{EC: k.EC}, info, []byte("source:mig_1"), box); err == nil {
+		t.Error("a classic key opened a post-quantum box")
+	}
+}
+
+func TestClassic(t *testing.T) {
+	k, _ := GenerateKey()
+	classic := ClassicPublicKey(k.PublicKeyString())
+	if PostQuantum(classic) || !PostQuantum(k.PublicKeyString()) {
+		t.Fatal("PostQuantum")
+	}
+	pub, err := ParsePublicKey(classic)
+	if err != nil || pub.KEM != nil {
+		t.Fatal(err)
+	}
+	box, err := Seal(pub, info, nil, []byte("x"))
+	if err != nil || box.PostQuantum() || !box.Valid() {
+		t.Fatalf("classic box: %+v %v", box, err)
+	}
+	if got, err := Open(k, info, nil, box); err != nil || string(got) != "x" {
+		t.Fatalf("hybrid key opening a classic box: %q %v", got, err)
+	}
+	// A key saved before post-quantum (32 bytes) still loads, as classic.
+	old, err := ParsePrivateKey(MarshalPrivateKey(&Key{EC: k.EC}))
+	if err != nil || old.KEM != nil || old.PublicKeyString() != classic {
+		t.Fatalf("classic private key: %v", err)
 	}
 }
 
@@ -63,7 +98,8 @@ func TestParsePublicKeyRejects(t *testing.T) {
 
 func TestTooLarge(t *testing.T) {
 	k, _ := GenerateKey()
-	if _, err := Seal(k.PublicKey(), info, nil, make([]byte, MaxPlaintext+1)); err == nil {
+	pub, _ := ParsePublicKey(k.PublicKeyString())
+	if _, err := Seal(pub, info, nil, make([]byte, MaxPlaintext+1)); err == nil {
 		t.Fatal("sealed an oversized message")
 	}
 }
@@ -90,7 +126,7 @@ func TestWebCrypto(t *testing.T) {
 	// Browser -> agent (the source connection string).
 	agent, _ := GenerateKey()
 	var box Box
-	if err := json.Unmarshal([]byte(run("seal", PublicKeyString(agent.PublicKey()), info, "source:mig_9", "postgres://u:p@h/db")), &box); err != nil {
+	if err := json.Unmarshal([]byte(run("seal", ClassicPublicKey(agent.PublicKeyString()), info, "source:mig_9", "postgres://u:p@h/db")), &box); err != nil {
 		t.Fatal(err)
 	}
 	got, err := Open(agent, info, []byte("source:mig_9"), box)

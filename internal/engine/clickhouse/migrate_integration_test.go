@@ -65,7 +65,7 @@ func TestClickHouseMoveIn(t *testing.T) {
 	}
 	browser, _ := e2e.GenerateKey()
 	cp := run(protocol.TaskMigrateCopy, protocol.MigrateParams{Method: protocol.MigrateMethodDump, TargetDB: "moved",
-		BrowserKey: e2e.PublicKeyString(browser.PublicKey())}).(*protocol.MigrateCopyResult)
+		BrowserKey: browser.PublicKeyString()}).(*protocol.MigrateCopyResult)
 	t.Logf("copy: %s %+v", cp.Summary, cp.Switchover)
 	if cp.Switchover == nil || cp.Switchover.Mismatches != 0 || len(cp.Warnings) != 0 || phase != protocol.MigratePhaseSwitched {
 		t.Fatalf("copy: %+v", cp)

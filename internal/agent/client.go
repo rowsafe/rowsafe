@@ -109,7 +109,7 @@ func (c *controlClient) claim(ctx context.Context) (*protocol.Task, error) {
 // claimTypes claims only tasks of the given types.
 func (c *controlClient) claimTypes(ctx context.Context, types []string) (*protocol.Task, error) {
 	var resp protocol.ClaimResponse
-	err := c.post(ctx, "/v1/agent/tasks/claim", protocol.ClaimRequest{Types: types}, &resp)
+	err := c.post(ctx, "/v1/agent/tasks/claim", protocol.ClaimRequest{Types: types, PostQuantum: true}, &resp)
 	return resp.Task, err
 }
 

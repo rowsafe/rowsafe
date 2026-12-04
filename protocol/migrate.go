@@ -136,8 +136,13 @@ type MigrateParams struct {
 // MigrateKeyResult answers MigrateKey.
 type MigrateKeyResult struct {
 	// PublicKey is the agent's P-256 public key for this migration (raw
-	// uncompressed point, base64).
+	// uncompressed point, base64): what clients from before post-quantum
+	// boxes seal to.
 	PublicKey string `json:"public_key"`
+	// PublicKeyPQ is the same key with its ML-KEM-768 part
+	// ("<P-256>.<ML-KEM-768>", e2e.ParsePublicKey); clients that know it
+	// seal post-quantum boxes to it. Empty from older agents.
+	PublicKeyPQ string `json:"public_key_pq,omitempty"`
 	// Target is what the agent knows about the target cluster already, so
 	// the wizard can show it while the person pastes the source.
 	Target MigrateTarget `json:"target"`
@@ -326,11 +331,14 @@ type Migration struct {
 	TargetDB string `json:"target_db,omitempty"`
 	// PublicKey: seal the source connection string to it (status ready and
 	// later, until finished).
-	PublicKey string              `json:"public_key,omitempty"`
-	Source    *MigrateSource      `json:"source,omitempty"`
-	Check     *MigrateCheckResult `json:"check,omitempty"`
-	Progress  *MigrationStatus    `json:"progress,omitempty"`
-	Copy      *MigrateCopyResult  `json:"copy,omitempty"`
+	PublicKey string `json:"public_key,omitempty"`
+	// PublicKeyPQ is the agent's key with its ML-KEM-768 part
+	// (MigrateKeyResult.PublicKeyPQ): seal to it when it's set.
+	PublicKeyPQ string              `json:"public_key_pq,omitempty"`
+	Source      *MigrateSource      `json:"source,omitempty"`
+	Check       *MigrateCheckResult `json:"check,omitempty"`
+	Progress    *MigrationStatus    `json:"progress,omitempty"`
+	Copy        *MigrateCopyResult  `json:"copy,omitempty"`
 	// Switchover is the switchover's result without the sealed credentials.
 	Switchover *MigrateSwitchoverResult `json:"switchover,omitempty"`
 	// CredentialsReady: a sealed connection string waits to be picked up
@@ -555,4 +563,14 @@ func DetectMigrateProvider(host string, settings map[string]bool) MigrateProvide
 		}
 	}
 	return otherProvider
+}
+
+// MigrateKeyFor fills a MigrateKeyResult's keys from the agent's public key
+// string (e2e.Key.PublicKeyString).
+func MigrateKeyFor(pub string) (classic, pq string) {
+	classic = e2e.ClassicPublicKey(pub)
+	if classic != pub {
+		pq = pub
+	}
+	return classic, pq
 }

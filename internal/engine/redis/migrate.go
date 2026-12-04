@@ -243,7 +243,8 @@ func (e *Engine) migrateKey(ctx context.Context, env agent.EngineEnv, db protoco
 	if m.Phase == "" || m.Phase == protocol.MigratePhaseNew {
 		m.SetPhase(protocol.MigratePhaseReady)
 	}
-	res := &protocol.MigrateKeyResult{PublicKey: pub}
+	classicKey, pqKey := protocol.MigrateKeyFor(pub)
+	res := &protocol.MigrateKeyResult{PublicKey: classicKey, PublicKeyPQ: pqKey}
 	if c, err := connectDB(ctx, env, db); err == nil {
 		if in, err := inspect(ctx, c); err == nil {
 			res.Target = e.migrateTarget(ctx, c, db, in)
