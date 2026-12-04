@@ -18,6 +18,9 @@ type controlClient struct {
 	baseURL string
 	token   string
 	http    *http.Client
+	// machine is the agent's machine key (machine.go), sent with every
+	// request; nil before the agent knows it.
+	machine func() string
 }
 
 // newControlClient talks to the control plane at baseURL: https, or a
@@ -50,6 +53,11 @@ func (c *controlClient) do(ctx context.Context, method, path string, body io.Rea
 	req.Header.Set("User-Agent", "rowsafe-agent/"+Version)
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	if c.machine != nil {
+		if k := c.machine(); k != "" {
+			req.Header.Set(protocol.MachineHeader, k)
+		}
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {

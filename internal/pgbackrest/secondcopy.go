@@ -56,7 +56,7 @@ func SecondCopyArchiveCommand(bin, configPath, stanza, queueDir string) (string,
 
 // IsOwnArchiveCommand reports whether cmd is Rowsafe's native
 // archive_command for this stanza and config, with or without a second
-// copy part, as this or an earlier agent version wrote it. The agent may
+// copy part and with or without the machine guard, as this or an earlier agent version wrote it. The agent may
 // switch between the two by itself (the second copy is set up or removed on
 // the server); it never touches any other archive_command.
 func IsOwnArchiveCommand(cmd, bin, configPath, stanza string) bool {
@@ -64,6 +64,7 @@ func IsOwnArchiveCommand(cmd, bin, configPath, stanza string) bool {
 	if err != nil {
 		return false
 	}
+	cmd = withoutGuard(cmd) // the machine guard (guard.go)
 	return cmd == push || (strings.HasPrefix(cmd, push+" && {") && strings.HasSuffix(cmd, secondCopyMarker))
 }
 

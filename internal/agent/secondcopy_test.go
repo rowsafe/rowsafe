@@ -121,7 +121,8 @@ func TestSecondCopyConfigAndCommands(t *testing.T) {
 
 	// Without a second copy: the plain command, and no second config.
 	a.cfg.Repo2 = pgbackrest.Repo{}
-	if cmd, _ := a.nativeArchiveCommand(db); cmd != plain {
+	guardedPlain, _ := a.archiveGuard().Guarded(plain) // machine.go
+	if cmd, _ := a.nativeArchiveCommand(db); cmd != guardedPlain {
 		t.Errorf("without a second copy: %q", cmd)
 	}
 	if _, err := a.repoCLI(db, protocol.RepoSecond); !errors.Is(err, errNoSecondCopy) {
@@ -138,7 +139,8 @@ func TestSecondCopyIncompleteSettings(t *testing.T) {
 	// The first storage's work goes on: the plain command, no second config.
 	db := a.watched[0]
 	plain, _ := pgbackrest.ArchiveCommand(a.cfg.PgBackRestBin, a.cfg.configPath("app"), "app")
-	if cmd, _ := a.nativeArchiveCommand(db); cmd != plain {
+	guardedPlain, _ := a.archiveGuard().Guarded(plain) // machine.go
+	if cmd, _ := a.nativeArchiveCommand(db); cmd != guardedPlain {
 		t.Errorf("archive_command with incomplete second copy settings: %q", cmd)
 	}
 	sts := a.secondCopyStatuses()
