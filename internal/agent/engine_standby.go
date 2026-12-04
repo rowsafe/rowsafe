@@ -183,7 +183,7 @@ func (a *Agent) engineStandbyPrepare(ctx context.Context, es EngineStandby, db p
 	if err != nil {
 		return res, err
 	}
-	box, err := handoff.Seal(rt.key, p.RecipientKey, protocol.HandoffPurposeStandby, protocol.StandbyHandoffContext(db.ID, p.StandbyID), plain)
+	box, err := handoff.Seal(rt.key, p.RecipientKey, p.RecipientKEMKey, protocol.HandoffPurposeStandby, protocol.StandbyHandoffContext(db.ID, p.StandbyID), plain)
 	clear(plain)
 	if err != nil {
 		return res, err

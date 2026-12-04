@@ -202,7 +202,7 @@ func TestSQLiteFork(t *testing.T) {
 	r := env.Repo
 	plain, _ := json.Marshal(protocol.ForkSecrets{Repo: protocol.StandbyRepo{Endpoint: r.Endpoint, Bucket: r.Bucket, Region: r.Region, Key: r.Key,
 		KeySecret: r.KeySecret, CipherPass: r.CipherPass, PathPrefix: r.PathPrefix, URIStyle: r.URIStyle, Port: r.Port}})
-	box, err := handoff.Seal(srcKey, dstKey.PublicKey(), protocol.HandoffPurposeFork, protocol.ForkHandoffContext(db.ID, "fork_o"), plain)
+	box, err := handoff.Seal(srcKey, dstKey.PublicKey(), dstKey.KEMPublicKey(), protocol.HandoffPurposeFork, protocol.ForkHandoffContext(db.ID, "fork_o"), plain)
 	if err != nil {
 		t.Fatal(err)
 	}

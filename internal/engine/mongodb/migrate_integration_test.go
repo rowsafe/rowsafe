@@ -95,7 +95,7 @@ func TestMongoDBMoveIn(t *testing.T) {
 	}
 	browser, _ := e2e.GenerateKey()
 	cp := run(protocol.TaskMigrateCopy, protocol.MigrateParams{Method: protocol.MigrateMethodDump, TargetDB: "moved",
-		BrowserKey: e2e.PublicKeyString(browser.PublicKey()), Host: "127.0.0.1"}).(*protocol.MigrateCopyResult)
+		BrowserKey: browser.PublicKeyString(), Host: "127.0.0.1"}).(*protocol.MigrateCopyResult)
 	t.Logf("copy: %s", cp.Summary)
 	if cp.Switchover == nil || cp.Switchover.Mismatches != 0 || phase != protocol.MigratePhaseSwitched {
 		t.Fatalf("copy: %+v", cp)
@@ -225,7 +225,7 @@ func TestMongoDBMoveInLive(t *testing.T) {
 		t.Fatalf("the update didn't come along: %+v %v", doc, err)
 	}
 	browser, _ := e2e.GenerateKey()
-	sw := run(protocol.TaskMigrate, protocol.MigrateParams{Action: protocol.MigrateSwitchover, BrowserKey: e2e.PublicKeyString(browser.PublicKey()),
+	sw := run(protocol.TaskMigrate, protocol.MigrateParams{Action: protocol.MigrateSwitchover, BrowserKey: browser.PublicKeyString(),
 		Host: "127.0.0.1"}).(*protocol.MigrateSwitchoverResult)
 	t.Logf("switchover: %s", sw.Summary)
 	if sw.Mismatches != 0 || phase != protocol.MigratePhaseSwitched {

@@ -554,7 +554,7 @@ func (a *Agent) standbyHeartbeat(ctx context.Context) protocol.StandbyHeartbeat 
 	rt := a.sb()
 	var hb protocol.StandbyHeartbeat
 	if rt.key != nil && !a.cfg.Sidecar() && a.cfg.Standby != StandbyOff {
-		hb.BoxKey = rt.key.PublicKey()
+		hb.BoxKey, hb.BoxKEMKey = rt.key.PublicKey(), rt.key.KEMPublicKey()
 	}
 	hb.Addresses = localAddresses()
 	for _, r := range rt.standbys() {

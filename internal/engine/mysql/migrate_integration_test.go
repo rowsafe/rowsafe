@@ -142,7 +142,7 @@ func TestMoveInIntegration(t *testing.T) {
 	if n := count(tgt, "SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = 'other'"); n != 0 {
 		t.Fatal("another database of the source came along")
 	}
-	sw := run(m, protocol.TaskMigrate, protocol.MigrateParams{Action: protocol.MigrateSwitchover, BrowserKey: e2e.PublicKeyString(browser.PublicKey()),
+	sw := run(m, protocol.TaskMigrate, protocol.MigrateParams{Action: protocol.MigrateSwitchover, BrowserKey: browser.PublicKeyString(),
 		Host: tgtHost}).(*protocol.MigrateSwitchoverResult)
 	t.Logf("switchover: %s", sw.Summary)
 	if sw.Mismatches != 0 || sw.Credentials == nil || m.Phase != protocol.MigratePhaseSwitched {
@@ -176,7 +176,7 @@ func TestMoveInIntegration(t *testing.T) {
 		t.Fatalf("check 2: %+v", check2)
 	}
 	cp2 := run(m2, protocol.TaskMigrateCopy, protocol.MigrateParams{Method: protocol.MigrateMethodDump, TargetDB: "other_copy",
-		BrowserKey: e2e.PublicKeyString(browser.PublicKey()), AppUser: "other_app"}).(*protocol.MigrateCopyResult)
+		BrowserKey: browser.PublicKeyString(), AppUser: "other_app"}).(*protocol.MigrateCopyResult)
 	if cp2.Switchover == nil || cp2.Switchover.AppUser != "other_app" || count(tgt, "SELECT COUNT(*) FROM other_copy.t") != 1 {
 		t.Fatalf("one-time copy: %+v", cp2)
 	}
@@ -186,7 +186,7 @@ func TestMoveInIntegration(t *testing.T) {
 	run(m3, protocol.TaskMigrate, protocol.MigrateParams{Action: protocol.MigrateCheck, Source: box3, TargetDB: "shop_again"})
 	if e.flavor.mariadb() { // a live sync into MariaDB keeps the name
 		run(m3, protocol.TaskMigrateCopy, protocol.MigrateParams{Method: protocol.MigrateMethodDump, TargetDB: "shop_again",
-			BrowserKey: e2e.PublicKeyString(browser.PublicKey())})
+			BrowserKey: browser.PublicKeyString()})
 	} else {
 		run(m3, protocol.TaskMigrateCopy, protocol.MigrateParams{Method: protocol.MigrateMethodLive, TargetDB: "shop_again"})
 	}

@@ -1,8 +1,8 @@
 package main
 
 import (
+	"cmp"
 	"context"
-	"crypto/ecdh"
 	"errors"
 	"flag"
 	"fmt"
@@ -160,7 +160,7 @@ func migrateStartCmd(ctx context.Context, c *client.Client, args []string) error
 	if m.PublicKey == "" {
 		return fmt.Errorf("the server couldn't make its key: %s", m.Error)
 	}
-	pub, err := e2e.ParsePublicKey(m.PublicKey)
+	pub, err := e2e.ParsePublicKey(cmp.Or(m.PublicKeyPQ, m.PublicKey))
 	if err != nil {
 		return err
 	}
@@ -190,7 +190,7 @@ func migrateStartCmd(ctx context.Context, c *client.Client, args []string) error
 	}
 	var req protocol.StartMigrationRequest
 	req.Method = chosen
-	var key *ecdh.PrivateKey
+	var key *e2e.Key
 	if protocol.NormalizeEngine(m.Engine) == protocol.EngineSQLite {
 		prov := protocol.MigrateProviderByID(m.Check.Source.Provider).Name
 		fmt.Printf("\nThe copy reads %s at %s once and writes it into %s on your server%s. Stop your app's writes\n"+
@@ -200,7 +200,7 @@ func migrateStartCmd(ctx context.Context, c *client.Client, args []string) error
 		if key, err = e2e.GenerateKey(); err != nil {
 			return err
 		}
-		req.BrowserKey = e2e.PublicKeyString(key.PublicKey())
+		req.BrowserKey = key.PublicKeyString()
 	} else if chosen == protocol.MigrateMethodDump {
 		fmt.Printf("\nA one-time copy stops writes to %s (Rowsafe makes it read-only and disconnects your apps), copies\n"+
 			"everything, then gives you the new connection string. Expect about %s of downtime.\n",
@@ -208,7 +208,7 @@ func migrateStartCmd(ctx context.Context, c *client.Client, args []string) error
 		if key, err = e2e.GenerateKey(); err != nil {
 			return err
 		}
-		req.ReadOnly, req.BrowserKey, req.Host, req.AppUser = true, e2e.PublicKeyString(key.PublicKey()), *host, *user
+		req.ReadOnly, req.BrowserKey, req.Host, req.AppUser = true, key.PublicKeyString(), *host, *user
 	} else {
 		fmt.Println("\nLive sync copies everything while your apps keep running, then follows every change until you switch over.")
 	}
@@ -223,7 +223,7 @@ func migrateStartCmd(ctx context.Context, c *client.Client, args []string) error
 
 // followMigration prints progress until the copy is caught up (live) or
 // switched (one-time copy).
-func followMigration(ctx context.Context, c *client.Client, id string, key *ecdh.PrivateKey) error {
+func followMigration(ctx context.Context, c *client.Client, id string, key *e2e.Key) error {
 	m, err := c.WaitMigration(ctx, id, func(m protocol.Migration) bool {
 		switch m.Status {
 		case protocol.MigratePhaseFailed, protocol.MigratePhaseSwitched, protocol.MigratePhaseCancelled:
@@ -246,7 +246,7 @@ func followMigration(ctx context.Context, c *client.Client, id string, key *ecdh
 	return printSwitched(ctx, c, m, key)
 }
 
-func printSwitched(ctx context.Context, c *client.Client, m protocol.Migration, key *ecdh.PrivateKey) error {
+func printSwitched(ctx context.Context, c *client.Client, m protocol.Migration, key *e2e.Key) error {
 	if m.Switchover != nil {
 		fmt.Println(m.Switchover.Summary)
 		for _, w := range m.Switchover.Warnings {
@@ -451,7 +451,7 @@ func migrateSwitchCmd(ctx context.Context, c *client.Client, args []string) erro
 	if err != nil {
 		return err
 	}
-	if m, err = c.SwitchoverMigration(ctx, id, protocol.SwitchoverRequest{ReadOnly: !*stopped, BrowserKey: e2e.PublicKeyString(key.PublicKey()),
+	if m, err = c.SwitchoverMigration(ctx, id, protocol.SwitchoverRequest{ReadOnly: !*stopped, BrowserKey: key.PublicKeyString(),
 		AppUser: *user, Host: *host, Confirm: m.DatabaseName}); err != nil {
 		return err
 	}
@@ -472,7 +472,7 @@ func migratePasswordCmd(ctx context.Context, c *client.Client, args []string) er
 	if err != nil {
 		return err
 	}
-	m, err := c.NewMigrationCredentials(ctx, id, e2e.PublicKeyString(key.PublicKey()))
+	m, err := c.NewMigrationCredentials(ctx, id, key.PublicKeyString())
 	if err != nil {
 		return err
 	}

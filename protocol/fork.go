@@ -91,6 +91,9 @@ type ForkPrepareParams struct {
 	// agent refuses when they don't match.
 	RecipientKey         string `json:"recipient_key"`
 	RecipientFingerprint string `json:"recipient_fingerprint"`
+	// RecipientKEMKey is the target agent's ML-KEM-768 key, when it has
+	// one: the handoff is then post-quantum.
+	RecipientKEMKey string `json:"recipient_kem_key,omitempty"`
 	// Verify: the fork is a restore test (Proof on another server): the
 	// source also reports what the test checks the restore against
 	// (ForkPrepareResult.Verify).
@@ -273,6 +276,8 @@ type ForkHeartbeat struct {
 	// ForkBoxKey is a Docker sidecar's X25519 public key for sealed
 	// handoffs (native agents report theirs as box_key, with Standby).
 	ForkBoxKey string `json:"fork_box_key,omitempty"`
+	// ForkBoxKEMKey is the sidecar's ML-KEM-768 key (post-quantum handoffs).
+	ForkBoxKEMKey string `json:"fork_box_kem_key,omitempty"`
 	// ForkClusters: root allowed Rowsafe to create PostgreSQL clusters on
 	// this server for forks (nil: not allowed, or not possible here).
 	ForkClusters *ForkClusters `json:"fork_clusters,omitempty"`

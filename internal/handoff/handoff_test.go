@@ -9,14 +9,44 @@ import (
 )
 
 func TestSealOpen(t *testing.T) {
+	for _, pq := range []bool{false, true} {
+		t.Run(map[bool]string{false: "classic", true: "post-quantum"}[pq], func(t *testing.T) { testSealOpen(t, pq) })
+	}
+}
+
+func testSealOpen(t *testing.T, pq bool) {
 	primary, _ := Generate()
 	standby, _ := Generate()
 	other, _ := Generate()
 	secret := []byte(`{"cipher_pass":"correct horse battery staple"}`)
+	kem := ""
+	if pq {
+		kem = standby.KEMPublicKey()
+	}
 
-	box, err := Seal(primary, standby.PublicKey(), "standby", "standby:db_1:sby_1", secret)
+	box, err := Seal(primary, standby.PublicKey(), kem, "standby", "standby:db_1:sby_1", secret)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if want := map[bool]int{false: Version, true: VersionPQ}[pq]; box.Version != want || (box.KEMCiphertext != "") != pq {
+		t.Fatalf("version %d, kem ciphertext %t", box.Version, box.KEMCiphertext != "")
+	}
+	if pq {
+		// Downgrading the box, or swapping its ML-KEM ciphertext, fails.
+		down := box
+		down.Version, down.KEMCiphertext = Version, ""
+		if _, err := Open(standby, down, "standby", "standby:db_1:sby_1", ""); err == nil {
+			t.Fatal("a downgraded box opened")
+		}
+		again, _ := Seal(primary, standby.PublicKey(), kem, "standby", "standby:db_1:sby_1", secret)
+		swapped := box
+		swapped.KEMCiphertext = again.KEMCiphertext
+		if _, err := Open(standby, swapped, "standby", "standby:db_1:sby_1", ""); err == nil {
+			t.Fatal("a box with another ML-KEM ciphertext opened")
+		}
+		if _, err := Seal(primary, standby.PublicKey(), "bad", "standby", "x", secret); err == nil {
+			t.Fatal("sealed to a garbage ML-KEM key")
+		}
 	}
 	if box.SenderKey != primary.PublicKey() || box.RecipientKey != standby.PublicKey() {
 		t.Fatalf("keys not recorded: %+v", box)
@@ -69,10 +99,10 @@ func TestSealOpen(t *testing.T) {
 	if _, err := Open(standby, forged, "standby", "standby:db_1:sby_1", other.PublicKey()); err == nil {
 		t.Fatal("box with a substituted sender opened")
 	}
-	if _, err := Seal(primary, primary.PublicKey(), "standby", "x", secret); err == nil {
+	if _, err := Seal(primary, primary.PublicKey(), kem, "standby", "x", secret); err == nil {
 		t.Fatal("sealed to itself")
 	}
-	if _, err := Seal(primary, "not a key", "standby", "x", secret); err == nil {
+	if _, err := Seal(primary, "not a key", kem, "standby", "x", secret); err == nil {
 		t.Fatal("sealed to garbage")
 	}
 }
@@ -132,5 +162,37 @@ func TestLoadOrCreate(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "bad.key"), []byte("nope\n"), 0o600)
 	if _, err := LoadOrCreate(filepath.Join(dir, "bad.key")); err == nil {
 		t.Fatal("accepted garbage")
+	}
+}
+
+// A key saved before post-quantum handoffs gets an ML-KEM key; the X25519
+// key (and so its fingerprint) stays, and both load the same next time.
+func TestLoadOrCreateAddsKEM(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "box.key")
+	old, _ := Generate()
+	if err := os.WriteFile(path, []byte(base64.StdEncoding.EncodeToString(old.priv.Bytes())+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	k, err := LoadOrCreate(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k.PublicKey() != old.PublicKey() || k.KEMPublicKey() == "" {
+		t.Fatal("X25519 key changed or no ML-KEM key")
+	}
+	info, err := os.Stat(path + ".mlkem")
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("mlkem file: %v", err)
+	}
+	k2, err := LoadOrCreate(path)
+	if err != nil || k2.KEMPublicKey() != k.KEMPublicKey() || k2.PublicKey() != k.PublicKey() {
+		t.Fatalf("reload: %v", err)
+	}
+	if err := os.Chmod(path+".mlkem", 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadOrCreate(path); err == nil {
+		t.Fatal("loaded an ML-KEM key others can read")
 	}
 }

@@ -837,6 +837,10 @@ const ActorHeader = "X-Rowsafe-Actor"
 // fast lane claims only restore points so they never wait behind a backup).
 type ClaimRequest struct {
 	Types []string `json:"types,omitempty"`
+	// PostQuantum: the agent seals to post-quantum requester keys
+	// ("<P-256>.<ML-KEM-768>", SealKey, e2e). Without it the control plane
+	// gives the agent only the keys' P-256 part (ClassicSealKey).
+	PostQuantum bool `json:"post_quantum,omitempty"`
 }
 
 type RestorePointParams struct {

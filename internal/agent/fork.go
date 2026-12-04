@@ -164,7 +164,7 @@ func (a *Agent) forkHeartbeat() protocol.ForkHeartbeat {
 		// Native agents report their key with Standby (box_key); a Docker
 		// sidecar reports it for forks only.
 		if k := a.sb().key; k != nil {
-			hb.ForkBoxKey = k.PublicKey()
+			hb.ForkBoxKey, hb.ForkBoxKEMKey = k.PublicKey(), k.KEMPublicKey()
 		}
 	}
 	hb.ForkClusters = a.forkClusters()
@@ -352,7 +352,7 @@ func (a *Agent) forkPrepare(ctx context.Context, p protocol.ForkPrepareParams, t
 	if err != nil {
 		return nil, err
 	}
-	box, err := handoff.Seal(rt.key, p.RecipientKey, protocol.HandoffPurposeFork, protocol.ForkHandoffContext(p.Source.ID, p.ForkID), plain)
+	box, err := handoff.Seal(rt.key, p.RecipientKey, p.RecipientKEMKey, protocol.HandoffPurposeFork, protocol.ForkHandoffContext(p.Source.ID, p.ForkID), plain)
 	clear(plain)
 	if err != nil {
 		return nil, err

@@ -240,7 +240,7 @@ func (a *Agent) migrateKey(ctx context.Context, db protocol.DatabaseSpec, p prot
 		if err != nil {
 			return nil, fmt.Errorf("reading the migration key: %w", err)
 		}
-		pubKey = e2e.PublicKeyString(k.PublicKey())
+		pubKey = k.PublicKeyString()
 	} else {
 		k, err := e2e.GenerateKey()
 		if err != nil {
@@ -249,7 +249,7 @@ func (a *Agent) migrateKey(ctx context.Context, db protocol.DatabaseSpec, p prot
 		if err := writeFileAtomic(keyPath, []byte(e2e.MarshalPrivateKey(k)), 0o600); err != nil {
 			return nil, err
 		}
-		pubKey = e2e.PublicKeyString(k.PublicKey())
+		pubKey = k.PublicKeyString()
 	}
 	st, err := a.loadMigState(p.MigrationID)
 	if err != nil {
@@ -264,7 +264,8 @@ func (a *Agent) migrateKey(ctx context.Context, db protocol.DatabaseSpec, p prot
 		tl.Printf("reading the target: %v", err)
 	}
 	tl.Printf("made the key the source connection string is sealed to; the private key stays on this server")
-	return &protocol.MigrateKeyResult{PublicKey: pubKey, Target: target}, nil
+	classicKey, pqKey := protocol.MigrateKeyFor(pubKey)
+	return &protocol.MigrateKeyResult{PublicKey: classicKey, PublicKeyPQ: pqKey, Target: target}, nil
 }
 
 // openSource opens a sealed source connection string with the migration's

@@ -14,6 +14,18 @@
 // keys, gives an AES-256-GCM key; the purpose and context are bound as
 // associated data, so a box made for one standby can't be replayed as
 // another's.
+//
+// Version 2 is post-quantum (hybrid): each agent also has a static
+// ML-KEM-768 key pair (FIPS 203), saved next to the X25519 one
+// ("<path>.mlkem", its 64-byte seed) and reported in heartbeats. The
+// sender also encapsulates to the recipient's ML-KEM key, and the HKDF
+// input is both X25519 secrets followed by the ML-KEM secret, salted with
+// the three X25519 keys and the ML-KEM ciphertext. Opening needs the
+// recipient's X25519 and ML-KEM private keys, so a recorded box stays
+// secret while either holds. The fingerprint a person confirms stays the
+// X25519 key's: the ML-KEM key adds secrecy, X25519 still proves who the
+// recipient is. A recipient without an ML-KEM key (an older agent) gets a
+// version 1 box.
 package handoff
 
 import (
@@ -21,6 +33,7 @@ import (
 	"crypto/cipher"
 	"crypto/ecdh"
 	"crypto/hkdf"
+	"crypto/mlkem"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -33,15 +46,21 @@ import (
 	"github.com/rowsafe/rowsafe/protocol"
 )
 
-// Version is SealedBox.Version for this construction.
-const Version = 1
+// Version is SealedBox.Version for the classic construction, VersionPQ
+// for the post-quantum one.
+const (
+	Version   = 1
+	VersionPQ = 2
+)
 
 // maxPlaintext bounds what a box carries (a CA bundle at most).
 const maxPlaintext = 256 << 10
 
-// KeyPair is an agent's static X25519 key pair.
+// KeyPair is an agent's static X25519 key pair, with its ML-KEM-768 key
+// pair (nil only in tests that build one by hand).
 type KeyPair struct {
 	priv *ecdh.PrivateKey
+	kem  *mlkem.DecapsulationKey768
 }
 
 // Generate makes a new key pair.
@@ -50,13 +69,92 @@ func Generate() (*KeyPair, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &KeyPair{priv: priv}, nil
+	kem, err := mlkem.GenerateKey768()
+	if err != nil {
+		return nil, err
+	}
+	return &KeyPair{priv: priv, kem: kem}, nil
 }
 
-// LoadOrCreate reads the key pair saved at path, or creates and saves one
-// (mode 0600; the directory must exist). A file that isn't a key, or that
-// others can read, is refused rather than replaced.
+// LoadOrCreate reads the key pair saved at path (and its ML-KEM key at
+// path+".mlkem"), or creates and saves them (mode 0600; the directory must
+// exist). A key saved before post-quantum handoffs gets its ML-KEM key
+// added; the X25519 key, and so the fingerprint, stays. A file that isn't
+// a key, or that others can read, is refused rather than replaced.
 func LoadOrCreate(path string) (*KeyPair, error) {
+	k, err := loadOrCreateX25519(path)
+	if err != nil {
+		return nil, err
+	}
+	seed, err := loadOrCreateFile(path+".mlkem", func() ([]byte, error) {
+		kem, err := mlkem.GenerateKey768()
+		if err != nil {
+			return nil, err
+		}
+		return kem.Bytes(), nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if k.kem, err = mlkem.NewDecapsulationKey768(seed); err != nil {
+		return nil, fmt.Errorf("%s.mlkem is not a Rowsafe agent key: %w", path, err)
+	}
+	return k, nil
+}
+
+// loadOrCreateFile reads a base64 key file (refusing one others can read)
+// or writes a new one made by gen.
+func loadOrCreateFile(path string, gen func() ([]byte, error)) ([]byte, error) {
+	data, err := os.ReadFile(path)
+	if err == nil {
+		info, err := os.Stat(path)
+		if err != nil {
+			return nil, err
+		}
+		if info.Mode().Perm()&0o077 != 0 {
+			return nil, fmt.Errorf("%s is readable by others (mode %04o): it must be 0600", path, info.Mode().Perm())
+		}
+		raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(data)))
+		if err != nil {
+			return nil, fmt.Errorf("%s is not a Rowsafe agent key: %w", path, err)
+		}
+		return raw, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	raw, err := gen()
+	if err != nil {
+		return nil, err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".box-key-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(tmp.Name())
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return nil, err
+	}
+	if _, err := tmp.WriteString(base64.StdEncoding.EncodeToString(raw) + "\n"); err != nil {
+		tmp.Close()
+		return nil, err
+	}
+	if err := tmp.Close(); err != nil {
+		return nil, err
+	}
+	// Link, not rename: if another process created the key meanwhile, keep
+	// theirs.
+	if err := os.Link(tmp.Name(), path); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return loadOrCreateFile(path, gen)
+		}
+		return nil, err
+	}
+	return raw, nil
+}
+
+func loadOrCreateX25519(path string) (*KeyPair, error) {
 	data, err := os.ReadFile(path)
 	if err == nil {
 		info, err := os.Stat(path)
@@ -103,7 +201,7 @@ func LoadOrCreate(path string) (*KeyPair, error) {
 	// theirs.
 	if err := os.Link(tmp.Name(), path); err != nil {
 		if errors.Is(err, os.ErrExist) {
-			return LoadOrCreate(path)
+			return loadOrCreateX25519(path)
 		}
 		return nil, err
 	}
@@ -113,6 +211,22 @@ func LoadOrCreate(path string) (*KeyPair, error) {
 // PublicKey is the base64 public key.
 func (k *KeyPair) PublicKey() string {
 	return base64.StdEncoding.EncodeToString(k.priv.PublicKey().Bytes())
+}
+
+// KEMPublicKey is the base64 ML-KEM-768 encapsulation key ("" without one).
+func (k *KeyPair) KEMPublicKey() string {
+	if k.kem == nil {
+		return ""
+	}
+	return base64.StdEncoding.EncodeToString(k.kem.EncapsulationKey().Bytes())
+}
+
+func parseKEMPublic(s string) (*mlkem.EncapsulationKey768, error) {
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(s))
+	if err != nil || len(raw) != mlkem.EncapsulationKeySize768 {
+		return nil, errors.New("invalid post-quantum key: not an ML-KEM-768 encapsulation key")
+	}
+	return mlkem.NewEncapsulationKey768(raw)
 }
 
 // Fingerprint is the key's fingerprint (protocol.KeyFingerprint).
@@ -138,20 +252,22 @@ func parsePublic(s string) (*ecdh.PublicKey, error) {
 	return pub, nil
 }
 
-func aad(purpose, context string) []byte {
-	return []byte("rowsafe-handoff-v1\x00" + purpose + "\x00" + context)
+func aad(version int, purpose, context string) []byte {
+	return []byte(fmt.Sprintf("rowsafe-handoff-v%d\x00", version) + purpose + "\x00" + context)
 }
 
-func deriveKey(ikm []byte, eph, sender, recipient *ecdh.PublicKey, purpose string) ([]byte, error) {
-	salt := make([]byte, 0, 96)
+func deriveKey(version int, ikm []byte, eph, sender, recipient *ecdh.PublicKey, kct []byte, purpose string) ([]byte, error) {
+	salt := make([]byte, 0, 96+len(kct))
 	salt = append(salt, eph.Bytes()...)
 	salt = append(salt, sender.Bytes()...)
 	salt = append(salt, recipient.Bytes()...)
-	return hkdf.Key(sha256.New, ikm, salt, "rowsafe handoff v1 "+purpose, 32)
+	salt = append(salt, kct...)
+	return hkdf.Key(sha256.New, ikm, salt, fmt.Sprintf("rowsafe handoff v%d ", version)+purpose, 32)
 }
 
-// Seal encrypts plaintext for recipientKey.
-func Seal(sender *KeyPair, recipientKey, purpose, context string, plaintext []byte) (protocol.SealedBox, error) {
+// Seal encrypts plaintext for recipientKey, post-quantum when
+// recipientKEMKey (the recipient's ML-KEM-768 key) isn't empty.
+func Seal(sender *KeyPair, recipientKey, recipientKEMKey, purpose, context string, plaintext []byte) (protocol.SealedBox, error) {
 	if purpose == "" || context == "" {
 		return protocol.SealedBox{}, errors.New("a handoff needs a purpose and a context")
 	}
@@ -177,7 +293,18 @@ func Seal(sender *KeyPair, recipientKey, purpose, context string, plaintext []by
 	if err != nil {
 		return protocol.SealedBox{}, err
 	}
-	key, err := deriveKey(append(s1, s2...), eph.PublicKey(), sender.priv.PublicKey(), rpub, purpose)
+	version, ikm := Version, append(s1, s2...)
+	var kct []byte
+	if strings.TrimSpace(recipientKEMKey) != "" {
+		ek, err := parseKEMPublic(recipientKEMKey)
+		if err != nil {
+			return protocol.SealedBox{}, err
+		}
+		var kemShared []byte
+		kemShared, kct = ek.Encapsulate()
+		version, ikm = VersionPQ, append(ikm, kemShared...)
+	}
+	key, err := deriveKey(version, ikm, eph.PublicKey(), sender.priv.PublicKey(), rpub, kct, purpose)
 	if err != nil {
 		return protocol.SealedBox{}, err
 	}
@@ -189,19 +316,23 @@ func Seal(sender *KeyPair, recipientKey, purpose, context string, plaintext []by
 	if _, err := rand.Read(nonce); err != nil {
 		return protocol.SealedBox{}, err
 	}
-	ct := gcm.Seal(nil, nonce, plaintext, aad(purpose, context))
+	ct := gcm.Seal(nil, nonce, plaintext, aad(version, purpose, context))
 	enc := base64.StdEncoding.EncodeToString
-	return protocol.SealedBox{
-		Version: Version, Purpose: purpose, Context: context,
+	box := protocol.SealedBox{
+		Version: version, Purpose: purpose, Context: context,
 		SenderKey: sender.PublicKey(), RecipientKey: enc(rpub.Bytes()), EphemeralKey: enc(eph.PublicKey().Bytes()),
 		Nonce: enc(nonce), Ciphertext: enc(ct),
-	}, nil
+	}
+	if kct != nil {
+		box.KEMCiphertext = enc(kct)
+	}
+	return box, nil
 }
 
 // Open decrypts a box sealed for this key pair. It checks the purpose,
 // the context and, when senderKey isn't empty, that senderKey sealed it.
 func Open(recipient *KeyPair, box protocol.SealedBox, purpose, context, senderKey string) ([]byte, error) {
-	if box.Version != Version {
+	if box.Version != Version && box.Version != VersionPQ {
 		return nil, fmt.Errorf("unsupported handoff version %d", box.Version)
 	}
 	if box.Purpose != purpose || box.Context != context {
@@ -243,7 +374,22 @@ func Open(recipient *KeyPair, box protocol.SealedBox, purpose, context, senderKe
 	if err != nil {
 		return nil, err
 	}
-	key, err := deriveKey(append(s1, s2...), epub, spub, recipient.priv.PublicKey(), purpose)
+	ikm := append(s1, s2...)
+	var kct []byte
+	if box.Version == VersionPQ {
+		if recipient.kem == nil {
+			return nil, errors.New("this handoff is post-quantum and this agent has no post-quantum key")
+		}
+		if kct, err = base64.StdEncoding.DecodeString(box.KEMCiphertext); err != nil || len(kct) != mlkem.CiphertextSize768 {
+			return nil, errors.New("invalid handoff: bad post-quantum ciphertext")
+		}
+		kemShared, err := recipient.kem.Decapsulate(kct)
+		if err != nil {
+			return nil, errors.New("invalid handoff: bad post-quantum ciphertext")
+		}
+		ikm = append(ikm, kemShared...)
+	}
+	key, err := deriveKey(box.Version, ikm, epub, spub, recipient.priv.PublicKey(), kct, purpose)
 	if err != nil {
 		return nil, err
 	}
@@ -254,7 +400,7 @@ func Open(recipient *KeyPair, box protocol.SealedBox, purpose, context, senderKe
 	if len(nonce) != gcm.NonceSize() {
 		return nil, errors.New("invalid handoff nonce")
 	}
-	pt, err := gcm.Open(nil, nonce, ct, aad(purpose, context))
+	pt, err := gcm.Open(nil, nonce, ct, aad(box.Version, purpose, context))
 	if err != nil {
 		return nil, errors.New("the handoff can't be decrypted: it was changed, or sealed for another key")
 	}
