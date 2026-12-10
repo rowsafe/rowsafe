@@ -307,6 +307,10 @@ func classifyPgBackRest(code int, text string, te *TaskError) string {
 		if has("do not match the database", "do not match", "is this the correct stanza") {
 			return TaskErrStanzaMismatch
 		}
+	case 29: // format: the index was decrypted with another passphrase, and the garbage parsed
+		if has("unable to load info file") {
+			return TaskErrCipherMismatch
+		}
 	case 38:
 		return TaskErrPGRunning
 	case 40:
