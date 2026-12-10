@@ -54,6 +54,7 @@ func TestClassifyPgBackRestCodes(t *testing.T) {
 		{40, line("040", "backup directory and/or archive directory not empty"), TaskErrPathNotEmpty},
 		{28, line("028", "backup and archive info files exist but do not match the database\n                                    HINT: is this the correct stanza?"), TaskErrStanzaMismatch},
 		{95, line("095", "unable to load info file '/rowsafe/main/archive/main/archive.info' or '/rowsafe/main/archive/main/archive.info.copy':\n    CryptoError: cipher header invalid\n    HINT: is or was the repo encrypted?"), TaskErrCipherMismatch},
+		{29, line("029", "unable to load info file '/rowsafe/main/archive/main/archive.info' or '/rowsafe/main/archive/main/archive.info.copy':\n    FormatError: key/value found outside of section at line 1: \x9b-rn;0\n    HINT: archive.info cannot be opened but is required to push/get WAL segments.\n    HINT: has a stanza-create been performed?"), TaskErrCipherMismatch},
 		{95, line("095", "unable to verify certificate presented by 'minio.local:9000 (10.0.0.2)': [20] unable to get local issuer certificate"), TaskErrStorageTLS},
 		{55, line("055", "unable to load info file '/rowsafe/main/archive/main/archive.info' or '/rowsafe/main/archive/main/archive.info.copy':\n    FileMissingError: unable to open missing file\n    HINT: archive.info cannot be opened but is required to push/get WAL segments.\n    HINT: has a stanza-create been performed?"), TaskErrStanzaMissing},
 		{87, line("087", "archive_mode must be enabled"), TaskErrArchiveNotSet},
