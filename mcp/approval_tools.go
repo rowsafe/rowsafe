@@ -147,17 +147,26 @@ var approvalStatuses = []any{protocol.ApprovalApproved, protocol.ApprovalFailed}
 // the record of what AI agents did.
 func (t *tools) addApprovalReadTools(s *sdk.Server) {
 	sdk.AddTool(s, &sdk.Tool{
-		Name:        "describe_change",
-		Description: "Describes the changes to production request_change makes: with action, its title, what it does, its risk, the API call Rowsafe makes as the person who connected you, what would make Rowsafe refuse it here, and the JSON schema of its params; without action, every action by group. Read-only.",
-		Annotations: readOnly("Describe a change you can make"),
+		Name: "describe_change",
+		Description: t.scopedText(
+			"Lists supported production changes by group, or describes one action with its risk, API call, constraints and parameter schema. Does not execute the change.",
+			"Describes the changes to production request_change makes: with action, its title, what it does, its risk, the API call Rowsafe makes as the person who connected you, what would make Rowsafe refuse it here, and the JSON schema of its params; without action, every action by group. Read-only.",
+		),
+		Annotations: readOnly(t.scopedText(
+			"Describe a production change",
+			"Describe a change you can make",
+		)),
 		InputSchema: inputSchema[describeChangeInput](func(p map[string]*jsonschema.Schema) {
 			p["action"].Enum = actionEnum()
 		}),
 	}, t.describeChange)
 
 	sdk.AddTool(s, &sdk.Tool{
-		Name:        "get_agent_action",
-		Description: "Shows a change an AI agent made (request_change, create_cloud_server, cloud_firewall, apply_fix, create_app_database): done (with the tasks it queued: follow them with get_task) or failed (with why). Read-only.",
+		Name: "get_agent_action",
+		Description: t.scopedText(
+			"Returns one recorded agent action, including its outcome, any queued task IDs and the reason for failure if applicable. Read-only.",
+			"Shows a change an AI agent made (request_change, create_cloud_server, cloud_firewall, apply_fix, create_app_database): done (with the tasks it queued: follow them with get_task) or failed (with why). Read-only.",
+		),
 		Annotations: readOnly("Get a change an AI agent made"),
 		InputSchema: inputSchema[approvalIDInput](nil),
 	}, t.getApproval)
@@ -311,7 +320,7 @@ func (t *tools) describeChange(ctx context.Context, _ *sdk.CallToolRequest, in d
 	var b textBuilder
 	if in.Action == "" {
 		out := DescribeChangeOutput{Actions: []ChangeAction{}}
-		b.line("Changes to production (request_change makes them; describe_change ACTION shows its params):")
+		b.line("Production changes and risk levels. Use describe_change with an action for its parameters.")
 		group := ""
 		for _, a := range protocol.ApprovalActions {
 			ca, _ := changeAction(a, false)
@@ -334,7 +343,9 @@ func (t *tools) describeChange(ctx context.Context, _ *sdk.CallToolRequest, in d
 	}
 	b.line("%s (%s, risk %s): %s", a.Name, a.Title, a.Risk, a.Description)
 	b.line("Rowsafe calls %s %s as the person who connected you.", a.Method, a.Path)
-	if o, err := t.c.Org(ctx); err == nil {
+	if !t.opts.AllowWrites {
+		b.line("This connection can inspect the action but cannot run it. Manage changes in the Rowsafe dashboard.")
+	} else if o, err := t.c.Org(ctx); err == nil {
 		b.line("%s", autonomyFor(o.AgentAutonomy, a))
 	}
 	if !ca.NeedsDatabase {

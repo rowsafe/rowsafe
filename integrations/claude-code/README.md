@@ -29,3 +29,13 @@ Claude may only make changes you request or agree to. Before a disruptive, destr
 A safety check or restore point does not itself execute a migration. If a change fails, stop and inspect its result before deciding on recovery. Restore points and backups do not guarantee recovery unless Rowsafe reports that they are usable.
 
 [Connection guide](https://rowsafe.sh/docs/guides/connect-ai-apps) · [Support](https://rowsafe.sh/contact) · [Privacy](https://rowsafe.sh/legal/privacy)
+
+## Questions to try
+
+- Which databases have a recent backup but no passing restore test?
+- Why did the last backup fail, and has a retry succeeded?
+- Is this slowdown caused by blocked sessions or a query regression?
+- Can the agent on this host restart the database? What is blocking it?
+- Compare the recovery copy with production. Which tables were skipped?
+
+The last question uses an existing comparison when available. Starting a new recovery operation requires the appropriate access and authorization.

@@ -29,21 +29,22 @@ type restorePointInput struct {
 }
 
 type ProtectionView struct {
-	Database            string     `json:"database"`
-	Protected           bool       `json:"protected" jsonschema:"true only if every condition holds: active, WAL archiving working and reported, a backup in the last 26h, and the latest restore test (Proof) passed within 8 days"`
-	Reasons             []string   `json:"reasons" jsonschema:"each condition that does not hold"`
-	Status              string     `json:"status"`
-	CheckedAt           time.Time  `json:"checked_at"`
-	LastBackupAt        *time.Time `json:"last_backup_at,omitempty"`
-	LastFullAt          *time.Time `json:"last_full_at,omitempty"`
-	WALLastArchivedAt   *time.Time `json:"wal_last_archived_at,omitempty"`
-	ArchiverUp          bool       `json:"archiver_up"`
-	ArchiveFailing      bool       `json:"archive_failing"`
-	RecoveryWindowStart *time.Time `json:"recovery_window_start,omitempty" jsonschema:"the earliest point the database can be restored to"`
-	LastDrillPassedAt   *time.Time `json:"last_drill_passed_at,omitempty"`
-	LastDrillPassed     *bool      `json:"last_drill_passed,omitempty"`
-	OpenFailedTasks     []TaskView `json:"open_failed_tasks"`
-	Guidance            string     `json:"guidance"`
+	Database            string                 `json:"database"`
+	Protected           bool                   `json:"protected" jsonschema:"whether Rowsafe confirms recovery readiness for this engine"`
+	Reasons             []string               `json:"reasons" jsonschema:"each condition that does not hold"`
+	Status              string                 `json:"status"`
+	CheckedAt           time.Time              `json:"checked_at"`
+	LastBackupAt        *time.Time             `json:"last_backup_at,omitempty"`
+	LastFullAt          *time.Time             `json:"last_full_at,omitempty"`
+	WALLastArchivedAt   *time.Time             `json:"wal_last_archived_at,omitempty"`
+	ArchiverUp          bool                   `json:"archiver_up"`
+	ArchiveFailing      bool                   `json:"archive_failing"`
+	RecoveryWindowStart *time.Time             `json:"recovery_window_start,omitempty" jsonschema:"the earliest point the database can be restored to"`
+	LastDrillPassedAt   *time.Time             `json:"last_drill_passed_at,omitempty"`
+	LastDrillPassed     *bool                  `json:"last_drill_passed,omitempty"`
+	OpenFailedTasks     []TaskView             `json:"open_failed_tasks"`
+	SecondCopy          *StorageSecondCopyView `json:"second_copy,omitempty"`
+	Guidance            string                 `json:"guidance"`
 }
 
 type RestorePointView struct {
@@ -85,7 +86,7 @@ func (t *tools) addSafetyReadTools(s *sdk.Server) {
 	sdk.AddTool(s, &sdk.Tool{
 		Name: "safety_check",
 		Description: "Reports whether a database can be recovered right now, for example before a migration, a schema change, DROP or TRUNCATE, a bulk DELETE or UPDATE, or restoring a dump over it. " +
-			"protected=true means: active, continuous backup works (PostgreSQL's WAL, MySQL's binary log, MongoDB's oplog; ClickHouse has backups only), a backup finished in the last 26h and the latest restore test (Proof) passed; otherwise reasons lists each condition that does not hold. " +
+			"protected=true means: active, continuous backup works on engines that support it, a backup finished in the last 26h and the latest restore test (Proof) passed; otherwise reasons lists each condition that does not hold. " +
 			"Also returns the last backup and full backup, when the change log was last copied, the start of the recovery window, the last restore test, and open failed tasks. Read-only.",
 		Annotations: readOnly("Safety check before destructive changes"),
 	}, t.safetyCheck)
@@ -138,7 +139,11 @@ func (t *tools) safetyCheck(ctx context.Context, _ *sdk.CallToolRequest, in data
 	now := time.Now()
 	var b textBuilder
 	if p.Protected {
-		out.Guidance = fmt.Sprintf("Protected. Next: create_restore_point on %s right before the operation, tell the user its name, then proceed.", d.Name)
+		if t.opts.AllowWrites || t.opts.AllowRestorePoints {
+			out.Guidance = fmt.Sprintf("Before an authorized change, use create_restore_point on %s and verify that the Mark is archived. A safety check alone does not create a restore point.", d.Name)
+		} else {
+			out.Guidance = fmt.Sprintf("This check did not create a restore point. Before a risky change, save a Mark for %s in the Rowsafe dashboard and verify that it is archived.", d.Name)
+		}
 		window := ""
 		if p.RecoveryWindowStart != nil {
 			window = " from " + p.RecoveryWindowStart.UTC().Format(time.RFC3339)
@@ -151,11 +156,15 @@ func (t *tools) safetyCheck(ctx context.Context, _ *sdk.CallToolRequest, in data
 				d.Name, ago(p.LastBackupAt, now), engineName(d), ago(p.LastDrillPassedAt, now))
 		}
 	} else {
-		out.Guidance = "NOT protected. Before any destructive operation, tell the user these reasons and ask whether to proceed anyway; don't proceed on your own. fleet_health gives the fix for each reason."
+		out.Guidance = "Pause the change. Review the failed checks and any failed tasks with get_task. Resolve the cause and repeat safety_check before relying on recovery."
 		b.line("NOT PROTECTED: %s (status %s). If a destructive operation goes wrong, it may not be recoverable:", d.Name, p.Status)
 		for _, r := range p.Reasons {
 			b.line("- %s", r)
 		}
+	}
+	if sc := p.SecondCopy; sc != nil {
+		out.SecondCopy = &StorageSecondCopyView{State: sc.State, Summary: sc.Summary}
+		b.line("Second copy: %s", cmpOr(sc.Summary, sc.State))
 	}
 	for _, tk := range out.OpenFailedTasks {
 		b.line("Unresolved failed task: %s %s %s%s", tk.ID, tk.Type, tk.Status, errSuffix(tk.Error))

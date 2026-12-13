@@ -12,7 +12,7 @@ import (
 func engineName(d protocol.Database) string { return protocol.EngineDisplayName(d.Engine) }
 
 // changeLog is what the engine's continuous backup copies: PostgreSQL's
-// WAL, MySQL's binary log, MongoDB's oplog. ClickHouse keeps none.
+// WAL, MySQL's binary log, MongoDB's oplog or ClickHouse's part log.
 func changeLog(engine string) string {
 	switch protocol.NormalizeEngine(engine) {
 	case protocol.EnginePostgreSQL:
@@ -23,6 +23,8 @@ func changeLog(engine string) string {
 		return "oplog"
 	case protocol.EngineRedis, protocol.EngineValkey:
 		return "replication stream"
+	case protocol.EngineClickHouse:
+		return "part log"
 	case protocol.EngineSQLite:
 		return "WAL"
 	}

@@ -47,11 +47,11 @@ const runbookURL = "https://rowsafe.sh/docs/guides/monitoring"
 
 // dbState is a database with the history its health depends on.
 type dbState struct {
-	db      protocol.Database
-	backups []protocol.Backup   // newest first
-	drills  []protocol.Drill    // newest first
-	tasks   []protocol.TaskView // newest first, without logs
-	err     error
+	db                           protocol.Database
+	backups                      []protocol.Backup   // newest first
+	drills                       []protocol.Drill    // newest first
+	tasks                        []protocol.TaskView // newest first, without logs
+	backupErr, drillErr, taskErr error
 }
 
 // gather fetches backups, drills and recent tasks for each database, a few
@@ -68,13 +68,9 @@ func (t *tools) gather(ctx context.Context, dbs []protocol.Database) []dbState {
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			ref := s.db.ID
-			if s.backups, s.err = t.c.Backups(ctx, ref, 30); s.err != nil {
-				return
-			}
-			if s.drills, s.err = t.c.Drills(ctx, ref, 5); s.err != nil {
-				return
-			}
-			s.tasks, s.err = t.c.Tasks(ctx, ref, 20)
+			s.backups, s.backupErr = t.c.Backups(ctx, ref, 30)
+			s.drills, s.drillErr = t.c.Drills(ctx, ref, 5)
+			s.tasks, s.taskErr = t.c.Tasks(ctx, ref, 20)
 		}(&out[i])
 	}
 	wg.Wait()
@@ -111,9 +107,17 @@ func assessDatabase(s dbState, host *protocol.Host, now time.Time) []Problem {
 		p.Host = d.Hostname
 		out = append(out, p)
 	}
-	if s.err != nil {
-		add(Problem{Severity: sevWarning, Kind: "history_unavailable", Summary: "could not read backup, restore test or task history",
-			Detail: apiError(s.err).Error(), NextAction: "Retry; if it persists, check the control plane."})
+	for _, source := range []struct {
+		label, tool string
+		err         error
+	}{
+		{"backup", "list_backups", s.backupErr},
+		{"restore test", "list_drills", s.drillErr},
+		{"task", "list_tasks", s.taskErr},
+	} {
+		if source.err != nil {
+			add(Problem{Severity: sevWarning, Kind: "history_unavailable", Summary: "could not read " + source.label + " history", Detail: apiError(source.err).Error(), Tool: source.tool, NextAction: "Retry " + source.tool + " before drawing conclusions about " + source.label + " history."})
+		}
 	}
 	if host != nil && !online(*host, now) {
 		// The host problem says what to do; here only note the consequence.
@@ -151,6 +155,9 @@ func assessDatabase(s dbState, host *protocol.Host, now time.Time) []Problem {
 			Command: restartCommand(d),
 			Runbook: runbookURL})
 	case protocol.DBVerifying:
+		if s.taskErr != nil {
+			break
+		}
 		lt := latestTask(s.tasks, protocol.TaskCheck)
 		switch {
 		case lt == nil:
@@ -167,8 +174,12 @@ func assessDatabase(s dbState, host *protocol.Host, now time.Time) []Problem {
 				NextAction: "Wait for the check task to finish.", Command: "rowsafe task " + lt.ID, Tool: "get_task", TaskID: lt.ID})
 		}
 	case protocol.DBActive:
-		out = append(out, assessBackups(s, now)...)
-		out = append(out, assessDrills(s, now)...)
+		if s.backupErr == nil {
+			out = append(out, assessBackups(s, now)...)
+		}
+		if s.drillErr == nil {
+			out = append(out, assessDrills(s, now)...)
+		}
 	}
 
 	if a := d.Archiver; a != nil && d.Status != protocol.DBPendingAdopt {
@@ -328,7 +339,7 @@ func assessBackups(s dbState, now time.Time) []Problem {
 			p.Summary = "last full backup finished " + ago(&lastFull.StoppedAt, now)
 		}
 		p.Detail = "Differentials still work against the old full, but retention cannot expire it and restores replay a longer chain."
-		p.NextAction = "Check the Sunday full-backup tasks (list_tasks type=backup), then take a full backup."
+		p.NextAction = "Check the scheduled full-backup tasks (list_tasks type=backup), then take a full backup."
 		p.Command, p.Tool, p.Runbook = "rowsafe backup "+q+" --type full", "run_backup", runbookURL
 		out = append(out, p)
 	}
