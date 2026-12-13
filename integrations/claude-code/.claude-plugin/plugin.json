@@ -1,6 +1,6 @@
 {
   "name": "rowsafe",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "Database health, backups and recovery through Rowsafe's hosted MCP server. Sign in with Rowsafe, inspect connected databases, and save restore points before authorized changes. Includes health, safety and Cloud setup skills using OAuth; requires a Rowsafe account.",
   "author": {
     "name": "Rowsafe"

@@ -32,7 +32,10 @@ func (t *tools) addSettingsTools(s *sdk.Server) {
 		Name: "database_settings",
 		Description: "The database server's settings that matter (memory, connections, change log and checkpoints, maintenance, planner, timeouts, logging, query statistics), each with a plain explanation, its value and default, where it is set and whether changing it needs a restart; " +
 			"the server's memory, CPUs and disk type; settings waiting for a restart; Rowsafe's recommendations for the server (for PostgreSQL PGTune-style: shared_buffers about 25% of memory, work_mem from memory and connections, SSD costs, ...) with the reason for each; and the latest changes made through Rowsafe. " +
-			"When an engine's settings aren't available yet, it says so. Read-only. The settings continuous backup needs (PostgreSQL's archive_mode, archive_command, archive_timeout; MySQL's binary log) are managed by Rowsafe. Settings are changed by a person with Tuning in the Rowsafe dashboard or `rowsafe tune NAME`, or by you with request_change (change_settings, revert_settings) once they agree; Rowsafe saves a Mark first and can undo a change.",
+			t.scopedText(
+				"Read-only. Settings required for continuous backup are managed by Rowsafe. The dashboard shows which settings can be changed under Tuning.",
+				"When an engine's settings aren't available yet, it says so. Read-only. The settings continuous backup needs (PostgreSQL's archive_mode, archive_command, archive_timeout; MySQL's binary log) are managed by Rowsafe. Settings are changed by a person with Tuning in the Rowsafe dashboard or `rowsafe tune NAME`, or by you with request_change (change_settings, revert_settings) once they agree; Rowsafe saves a Mark first and can undo a change.",
+			),
 		Annotations: readOnly("Database settings"),
 		InputSchema: inputSchema[settingsInput](func(p map[string]*jsonschema.Schema) {
 			p["workload"].Enum = []any{protocol.WorkloadWeb, protocol.WorkloadAnalytics, protocol.WorkloadMixed}

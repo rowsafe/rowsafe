@@ -27,7 +27,7 @@ type alertsInput struct {
 	AlertID      string `json:"alert_id,omitempty" jsonschema:"one alert by ID instead of the list"`
 	Database     string `json:"database,omitempty" jsonschema:"only this database's alerts (name or ID)"`
 	Limit        int    `json:"limit,omitempty" jsonschema:"how many alerts, newest first (default 20)"`
-	IncludeRules bool   `json:"include_rules,omitempty" jsonschema:"also return the alert rules (what raises an alert, thresholds) and where notifications go (channel names and kinds)"`
+	IncludeRules bool   `json:"include_rules,omitempty" jsonschema:"also return alert rules and thresholds. Only non-OAuth connections include channel names and kinds"`
 }
 
 // AlertView is one alert for an assistant.
@@ -176,7 +176,7 @@ func (t *tools) addPulseReadTools(s *sdk.Server) {
 	sdk.AddTool(s, &sdk.Tool{
 		Name: "list_alerts",
 		Description: "Alerts Rowsafe raised for the organization's databases and servers (disk filling, backups failing, the database not answering, replication lag, ...): firing by default, or resolved or all, newest first, " +
-			"each with what happened, the value against its threshold and the next step. With alert_id, one alert. include_rules also returns the alert rules (thresholds, how long a condition must last, severity) and where notifications go (channel names and kinds, never their addresses). Read-only.",
+			"each with what happened, the value against its threshold and the next step. With alert_id, one alert. include_rules also returns the alert rules (thresholds, how long a condition must last, severity) and, for non-OAuth connections only, notification channel names and kinds. Read-only.",
 		Annotations: readOnly("Alerts"),
 		InputSchema: inputSchema[alertsInput](func(p map[string]*jsonschema.Schema) {
 			p["state"].Enum = []any{"firing", "resolved", "all"}

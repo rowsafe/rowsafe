@@ -1,6 +1,6 @@
 {
   "name": "rowsafe",
-  "version": "0.4.9",
+  "version": "0.4.11",
   "description": "Database safety net for AI agents (PostgreSQL, MySQL, MariaDB, MongoDB, ClickHouse, Redis, Valkey, SQLite, Qdrant, OpenSearch and Meilisearch): Rowsafe's MCP server (Sign in with Rowsafe), safety and health skills (health checks work without an account, with the rowsafe CLI), and a hook that sets a restore point before migrations and destructive commands.",
   "author": {
     "name": "Adraa Labs",
@@ -30,7 +30,7 @@
   "interface": {
     "displayName": "Rowsafe",
     "shortDescription": "Safety net for your database",
-    "longDescription": "Ask about your databases in plain language: are they backed up, are they healthy, what should you fix first, did this week's restore test pass. Before a migration or destructive command, it checks that your database can be recovered and sets a named restore point (a Mark) you can rewind to from the Rowsafe dashboard. Sign in with Rowsafe and choose the organization: it reads your databases' health, backups and recommendations, and saves Marks if you allow it. It never sees the rows in your tables. Works with PostgreSQL, MySQL, MariaDB, MongoDB, ClickHouse, Redis, Valkey, SQLite, Qdrant, OpenSearch and Meilisearch.",
+    "longDescription": "Ask which databases need attention, investigate a slowdown or failed backup, and check when a restore test last passed. Before a migration, check recovery readiness and optionally save a named restore point with separate permission. Sign in with Rowsafe and choose an organization. Rowsafe uses monitoring and recovery information without returning the rows in your tables.",
     "developerName": "Adraa Labs",
     "category": "Developer Tools",
     "capabilities": [
@@ -41,9 +41,9 @@
     "privacyPolicyURL": "https://rowsafe.sh/legal/privacy",
     "termsOfServiceURL": "https://rowsafe.sh/legal/terms",
     "defaultPrompt": [
-      "Is the app database safe to migrate right now?",
-      "Set a restore point, then run the pending migrations.",
-      "Which restore points does the app database have?"
+      "Which databases need attention and what should I check first?",
+      "Why is the app database slow today?",
+      "Is the app database safe to migrate right now?"
     ],
     "logo": "./assets/icon.png",
     "composerIcon": "./assets/icon.png",
@@ -59,8 +59,8 @@
             {
               "description": "Overview of the organization",
               "prompt": "What is in my Rowsafe organization, and is everything backed up?",
-              "tools_triggered": "get_org, fleet_health",
-              "expected_behavior": "Names the organization and its plan, and lists its servers and databases with backup and health status; for an organization with none yet, says so and explains how to connect a server."
+              "tools_triggered": "get_org, fleet_health, list_hosts, list_databases",
+              "expected_behavior": "Names the organization and plan. Lists connected hosts and databases, summarizes backup status and highlights any health issues. If none are connected, says so and explains where to connect a server."
             },
             {
               "description": "List databases",
@@ -103,11 +103,11 @@
           ]
         },
         "commerce": false,
-        "commerce_description": "The plugin does not sell anything in ChatGPT. Rowsafe is billed in the Rowsafe dashboard; when an agent creates a paid Rowsafe Cloud server it first tells the user the price and asks, and the first payment is completed by an owner in the dashboard.",
+        "commerce_description": "The plugin does not sell anything in ChatGPT. Rowsafe subscriptions are managed in the Rowsafe dashboard.",
         "demo_recording_url": "https://rowsafe.sh/r/c0ed163b74f706082bd066e9/rowsafe-chatgpt.mp4"
       },
       "publication": {
-        "release_notes": "First directory release. Rowsafe's hosted MCP server (Sign in with Rowsafe, OAuth 2.1): ask in plain language about your databases' health, backups, restore tests, alerts and recommendations, check that a database can be recovered before a migration, and set restore points (Marks)."
+        "release_notes": "Added starting questions for fleet status and slow queries. Clarified the inventory tools and recovery checks used in the examples. All five examples work with read access."
       }
     }
   }

@@ -21,7 +21,16 @@ const pulseFixPrompt = `Fix what Pulse found on DATABASE.
 3. For each one I pick, call request_change with action apply_fix, database DATABASE, params {"finding_id": ..., "fix_id": ...} (plus "confirm": the database's name when the fix asks for one) and a one-sentence reason in my words. It runs right away as me; if Rowsafe refuses one, tell me why.
 4. Follow each with get_task and tell me how each went; if one was refused or failed, say so and stop there. Finally call database_health again and tell me the new score.`
 
-func addPrompts(s *sdk.Server) {
+func addPrompts(s *sdk.Server, allowWrites bool) {
+	triage, fix := triagePrompt, pulseFixPrompt
+	fixDescription := "List a database's findings Rowsafe can fix, let the user pick, and apply the ones they choose (needs request_change)."
+	fixTitle := "Fix what Pulse found"
+	if !allowWrites {
+		triage = `Start with fleet_health. Report critical problems first, then warnings. For a failed task read get_task and check get_database for context. For backup or recovery issues compare list_backups and list_drills. Check list_hosts for agent permission blockers. Give the most useful next step in the Rowsafe dashboard and say how to verify it. Distinguish missing history from a failed check. Do not make changes.`
+		fixTitle = "Review what Pulse found"
+		fixDescription = "Explain available fixes and show where to apply them in the Rowsafe dashboard."
+		fix = `Review database_health and recommendations for DATABASE. Explain each available fix, its impact and whether it is disruptive. Show me where to apply it in the Rowsafe dashboard. Do not make changes.`
+	}
 	s.AddPrompt(&sdk.Prompt{
 		Name:        "incident_triage",
 		Title:       "Triage Rowsafe problems",
@@ -29,13 +38,13 @@ func addPrompts(s *sdk.Server) {
 	}, func(context.Context, *sdk.GetPromptRequest) (*sdk.GetPromptResult, error) {
 		return &sdk.GetPromptResult{
 			Description: "Rowsafe incident triage",
-			Messages:    []*sdk.PromptMessage{{Role: "user", Content: &sdk.TextContent{Text: triagePrompt}}},
+			Messages:    []*sdk.PromptMessage{{Role: "user", Content: &sdk.TextContent{Text: triage}}},
 		}, nil
 	})
 	s.AddPrompt(&sdk.Prompt{
 		Name:        "fix_what_pulse_found",
-		Title:       "Fix what Pulse found",
-		Description: "List a database's findings Rowsafe can fix, let the user pick, and apply the ones they choose (needs request_change).",
+		Title:       fixTitle,
+		Description: fixDescription,
 		Arguments:   []*sdk.PromptArgument{{Name: "database", Description: "the database's name", Required: true}},
 	}, func(_ context.Context, req *sdk.GetPromptRequest) (*sdk.GetPromptResult, error) {
 		db := ""
@@ -46,8 +55,8 @@ func addPrompts(s *sdk.Server) {
 			db = "the database I name (ask me which one; list_databases shows them)"
 		}
 		return &sdk.GetPromptResult{
-			Description: "Apply Pulse fixes",
-			Messages:    []*sdk.PromptMessage{{Role: "user", Content: &sdk.TextContent{Text: strings.ReplaceAll(pulseFixPrompt, "DATABASE", db)}}},
+			Description: fixTitle,
+			Messages:    []*sdk.PromptMessage{{Role: "user", Content: &sdk.TextContent{Text: strings.ReplaceAll(fix, "DATABASE", db)}}},
 		}, nil
 	})
 }

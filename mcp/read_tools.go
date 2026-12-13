@@ -41,7 +41,8 @@ type getTaskInput struct {
 // ---- outputs ----
 
 type HostsOutput struct {
-	Hosts []HostView `json:"hosts"`
+	Hosts            []HostView            `json:"hosts"`
+	PermissionReport *HostPermissionReport `json:"permission_report,omitempty"`
 }
 
 type DatabasesOutput struct {
@@ -76,7 +77,7 @@ type DatabaseDetail struct {
 	ScheduleDiff  string        `json:"schedule_diff" jsonschema:"cron, UTC; empty means disabled"`
 	ScheduleDrill string        `json:"schedule_drill" jsonschema:"cron, UTC"`
 	CreatedAt     time.Time     `json:"created_at"`
-	Engine        string        `json:"engine" jsonschema:"postgresql, mysql, mariadb, mongodb or clickhouse"`
+	Engine        string        `json:"engine" jsonschema:"database engine identifier"`
 	Version       string        `json:"version,omitempty" jsonschema:"the database server's version"`
 	Postgres      *PostgresView `json:"postgres,omitempty" jsonschema:"PostgreSQL only: its settings relevant to archiving and its databases"`
 	WAL           *WALView      `json:"wal,omitempty"`
@@ -101,20 +102,23 @@ type PostgresView struct {
 
 func (t *tools) addReadTools(s *sdk.Server) {
 	sdk.AddTool(s, &sdk.Tool{
-		Name:        "get_org",
-		Description: "Shows the Rowsafe organization this connection acts for: its plan, plan limits (max hosts and databases), current usage, and how changes you make with request_change run: as whom (the person who connected you), with what rights, and within what budget. Read-only.",
+		Name: "get_org",
+		Description: t.scopedText(
+			"Shows the current organization, plan, limits, usage, and the permissions of this connection. Read-only.",
+			"Shows the Rowsafe organization this connection acts for: its plan, plan limits (max hosts and databases), current usage, and how changes you make with request_change run: as whom (the person who connected you), with what rights, and within what budget. Read-only.",
+		),
 		Annotations: readOnly("Organization and plan"),
 	}, t.getOrg)
 
 	sdk.AddTool(s, &sdk.Tool{
 		Name:        "list_hosts",
-		Description: "Lists the database hosts enrolled in the organization with their agent: online (heartbeat within 5 minutes) or not, agent version, platform, update channel, version pin, and the outcome of the agent's last self-update. Read-only.",
+		Description: "Lists enrolled hosts, agent versions, heartbeat and update status. With permissions_for, shows what one host allows the agent to do, missing dependencies and reasons for unavailable actions. Read-only.",
 		Annotations: readOnly("List hosts"),
 	}, t.listHosts)
 
 	sdk.AddTool(s, &sdk.Tool{
 		Name:        "list_databases",
-		Description: "Lists every database server Rowsafe protects or is adopting (PostgreSQL, MySQL, MariaDB, MongoDB or ClickHouse), with a health summary for each: engine, status, version and size, the last backup and last full backup (with age), the last restore test (Proof, drill) and whether it passed, continuous backup (PostgreSQL's WAL, MySQL's binary log or MongoDB's oplog: last copied, failure counts, whether it is failing), and one-line problems. Read-only.",
+		Description: "Lists every database server Rowsafe protects or is adopting, with a health summary for each: engine, status, version and size, the last backup and last full backup (with age), the last restore test (Proof, drill) and whether it passed, continuous backup (PostgreSQL's WAL, MySQL's binary log or MongoDB's oplog: last copied, failure counts, whether it is failing), and one-line problems. Read-only.",
 		Annotations: readOnly("List databases"),
 	}, t.listDatabases)
 
@@ -158,7 +162,7 @@ func (t *tools) addReadTools(s *sdk.Server) {
 
 	sdk.AddTool(s, &sdk.Tool{
 		Name: "get_task",
-		Description: "Shows one task: status, timing, error, its typed result (an adopt plan or what was applied, a backup, a restore test report, a restart, or a verification), the end of its log, and the suggested next step. " +
+		Description: "Shows one task: status, timing, error, its typed result (an adopt plan or what was applied, a backup, a restore test report, a restart, a verification, or a recovery comparison with table counts and skipped tables), the end of its log, and the suggested next step. " +
 			"done is false while the task is queued or running; backups and restore tests of large databases can run for hours. Read-only.",
 		Annotations: readOnly("Show task"),
 		InputSchema: inputSchema[getTaskInput](func(p map[string]*jsonschema.Schema) {
@@ -168,7 +172,7 @@ func (t *tools) addReadTools(s *sdk.Server) {
 
 	sdk.AddTool(s, &sdk.Tool{
 		Name: "fleet_health",
-		Description: "Checks the whole fleet at once and lists every problem, worst first, each with the exact next action, the rowsafe CLI command, and the MCP tool that does it when there is one. " +
+		Description: "Shows hosts, databases, latest backup and restore test per database, and problems ranked by severity with the next step. " +
 			"Covers: offline agents, stale or missing backups (none in 26h, no full in 8 days), failing continuous backup (WAL, binary log or oplog), a database the agent can't reach, failed or overdue restore tests, databases not yet adopted or awaiting a restart, failed verification, recently failed or lost tasks, tasks never picked up, rolled-back or failed agent updates, and plan limits. Read-only.",
 		Annotations: readOnly("Fleet health"),
 	}, t.fleetHealth)
@@ -188,7 +192,17 @@ func (t *tools) getOrg(ctx context.Context, _ *sdk.CallToolRequest, _ noInput) (
 	if o.PlanPeriodEnd != nil {
 		b.line("Current billing period ends %s.", o.PlanPeriodEnd.Format("2006-01-02"))
 	}
-	b.line("%s", autonomyLine(o.AgentAutonomy))
+	if t.opts.OAuth && !t.opts.AllowWrites {
+		// Organization policies cannot grant this OAuth connection write access.
+		v.AgentAutonomy = nil
+		if t.opts.AllowRestorePoints {
+			b.line("This connection can read information and save named restore points. Other changes require the Rowsafe dashboard.")
+		} else {
+			b.line("This connection is read-only. Changes require the Rowsafe dashboard.")
+		}
+	} else {
+		b.line("%s", autonomyLine(o.AgentAutonomy))
+	}
 	return text(b), v, nil
 }
 
@@ -256,7 +270,10 @@ func lowerFirst(s string) string {
 	return s
 }
 
-func (t *tools) listHosts(ctx context.Context, _ *sdk.CallToolRequest, _ noInput) (*sdk.CallToolResult, HostsOutput, error) {
+func (t *tools) listHosts(ctx context.Context, _ *sdk.CallToolRequest, in hostsInput) (*sdk.CallToolResult, HostsOutput, error) {
+	if ref := strings.TrimSpace(in.PermissionsFor); ref != "" {
+		return t.hostPermissions(ctx, ref)
+	}
 	hosts, err := t.c.Hosts(ctx)
 	if err != nil {
 		return nil, HostsOutput{}, apiError(err)
@@ -264,7 +281,9 @@ func (t *tools) listHosts(ctx context.Context, _ *sdk.CallToolRequest, _ noInput
 	now := time.Now()
 	out := HostsOutput{Hosts: []HostView{}}
 	var b textBuilder
-	if len(hosts) == 0 {
+	if len(hosts) == 0 && t.opts.OAuth {
+		b.line("No hosts enrolled. Connect a server in the Rowsafe dashboard.")
+	} else if len(hosts) == 0 {
 		b.line("No hosts enrolled. Install Rowsafe on one with `rowsafe hosts add USER@SERVER` (over SSH from the user's computer; the installer asks its questions there), or `curl -fsSL https://rowsafe.sh | sudo sh -s -- --account` on the server.")
 	}
 	for _, h := range hosts {
@@ -302,13 +321,15 @@ func (t *tools) listDatabases(ctx context.Context, _ *sdk.CallToolRequest, _ noI
 	byID := hostsByID(hosts)
 	out := DatabasesOutput{Databases: []DatabaseSummary{}}
 	var b textBuilder
-	if len(dbs) == 0 {
+	if len(dbs) == 0 && t.opts.OAuth && !t.opts.AllowWrites {
+		b.line("No databases registered. Connect a database from the Rowsafe dashboard.")
+	} else if len(dbs) == 0 {
 		b.line("No databases registered. `rowsafe hosts add USER@SERVER` (or the installer, `curl -fsSL https://rowsafe.sh | sudo sh -s -- --account`) sets one up on its server; or register one with plan_adoption (`rowsafe adopt NAME --host HOST`).")
 	}
 	for _, s := range t.gather(ctx, dbs) {
 		sum := summarize(s, byID[s.db.HostID], now)
 		out.Databases = append(out.Databases, sum)
-		b.line("%s", summaryLine(sum, now))
+		b.line("%s", summaryLine(sum, now, s.backupErr != nil))
 		for _, p := range sum.Problems {
 			b.line("    - %s", p)
 		}
@@ -355,7 +376,7 @@ func summarize(s dbState, host *protocol.Host, now time.Time) DatabaseSummary {
 	return sum
 }
 
-func summaryLine(s DatabaseSummary, now time.Time) string {
+func summaryLine(s DatabaseSummary, now time.Time, backupUnknown bool) string {
 	var parts []string
 	parts = append(parts, fmt.Sprintf("%s on %s: %s, health %s", s.Name, s.Host, s.Status, strings.ToUpper(s.Health)))
 	if s.Version != "" {
@@ -363,7 +384,9 @@ func summaryLine(s DatabaseSummary, now time.Time) string {
 	} else {
 		parts = append(parts, protocol.EngineDisplayName(s.Engine))
 	}
-	if s.LastBackup != nil {
+	if backupUnknown {
+		parts = append(parts, "backup history unavailable")
+	} else if s.LastBackup != nil {
 		parts = append(parts, fmt.Sprintf("last backup %s %s", s.LastBackup.Type, ago(&s.LastBackup.FinishedAt, now)))
 	} else if s.Status == protocol.DBActive {
 		parts = append(parts, "no backup yet")
@@ -398,6 +421,7 @@ func (t *tools) getDatabase(ctx context.Context, _ *sdk.CallToolRequest, in data
 	s := t.gather(ctx, []protocol.Database{d})[0]
 	problems := assessDatabase(s, host, now)
 	sortProblems(problems)
+	t.scopeProblems(problems)
 	out := DatabaseDetail{
 		Name: d.Name, ID: d.ID, Host: d.Hostname, HostID: d.HostID, Status: d.Status, Health: worst(problems),
 		Port: d.Port, SocketDir: d.SocketDir, RetentionFull: d.RetentionFull,
@@ -568,23 +592,32 @@ func (t *tools) getTask(ctx context.Context, _ *sdk.CallToolRequest, in getTaskI
 		n = defaultLogTail
 	}
 	d := taskDetail(tk, min(n, maxLogTail))
+	if !t.opts.AllowWrites {
+		if tk.Status == protocol.StatusFailed && (tk.Type == protocol.TaskBackup || tk.Type == protocol.TaskDrill || tk.Type == protocol.TaskCheck || tk.Type == protocol.TaskAdopt) {
+			d.Next = "Inspect the error and task log. Resolve the cause with the server administrator, then retry from the Rowsafe dashboard and check the new task."
+		} else if tk.Type == protocol.TaskAdopt && tk.Status == protocol.StatusSucceeded {
+			d.Next = "Review the adoption result and any pending restart in the dashboard. Check list_tasks for verification and use safety_check to confirm protection."
+		}
+	}
 	return text(taskText(d)), d, nil
 }
 
 // FleetHealth is fleet_health's result.
 type FleetHealth struct {
-	CheckedAt time.Time `json:"checked_at"`
-	Healthy   bool      `json:"healthy" jsonschema:"no critical or warning problems"`
-	Summary   string    `json:"summary"`
-	Hosts     int       `json:"hosts"`
-	Databases int       `json:"databases"`
-	Active    int       `json:"active_databases"`
-	Critical  int       `json:"critical"`
-	Warnings  int       `json:"warnings"`
-	Problems  []Problem `json:"problems"`
+	CheckedAt time.Time       `json:"checked_at"`
+	Healthy   bool            `json:"healthy" jsonschema:"no critical or warning problems"`
+	Summary   string          `json:"summary"`
+	Hosts     int             `json:"hosts"`
+	Databases int             `json:"databases"`
+	Active    int             `json:"active_databases"`
+	Critical  int             `json:"critical"`
+	Warnings  int             `json:"warnings"`
+	Problems  []Problem       `json:"problems"`
+	Hostnames []string        `json:"hostnames,omitempty"`
+	Inventory []FleetDatabase `json:"inventory,omitempty"`
 }
 
-func (t *tools) fleetHealth(ctx context.Context, _ *sdk.CallToolRequest, _ noInput) (*sdk.CallToolResult, FleetHealth, error) {
+func (t *tools) fleetHealth(ctx context.Context, req *sdk.CallToolRequest, _ noInput) (*sdk.CallToolResult, FleetHealth, error) {
 	hosts, err := t.c.Hosts(ctx)
 	if err != nil {
 		return nil, FleetHealth{}, apiError(err)
@@ -604,9 +637,15 @@ func (t *tools) fleetHealth(ctx context.Context, _ *sdk.CallToolRequest, _ noInp
 		}
 	}
 	for _, h := range hosts {
+		if req != nil {
+			out.Hostnames = append(out.Hostnames, h.Hostname)
+		}
 		out.Problems = append(out.Problems, assessHost(h, dbsOnHost[h.ID], now)...)
 	}
 	for _, s := range t.gather(ctx, dbs) {
+		if req != nil {
+			out.Inventory = append(out.Inventory, fleetDatabase(s, now))
+		}
 		for _, p := range assessDatabase(s, byID[s.db.HostID], now) {
 			if p.Kind != "host_offline" { // the host's own problem lists its databases
 				out.Problems = append(out.Problems, p)
@@ -626,6 +665,9 @@ func (t *tools) fleetHealth(ctx context.Context, _ *sdk.CallToolRequest, _ noInp
 		}
 	}
 	sortProblems(out.Problems)
+	if req != nil {
+		t.scopeProblems(out.Problems)
+	}
 	for _, p := range out.Problems {
 		switch p.Severity {
 		case sevCritical:
@@ -636,14 +678,26 @@ func (t *tools) fleetHealth(ctx context.Context, _ *sdk.CallToolRequest, _ noInp
 	}
 	out.Healthy = out.Critical == 0 && out.Warnings == 0
 	out.Summary = fmt.Sprintf("%d hosts, %d databases (%d active): %d critical, %d warning(s)", out.Hosts, out.Databases, out.Active, out.Critical, out.Warnings)
-	if out.Healthy {
-		out.Summary += ". All good: every active database has recent backups, WAL archiving works and restore tests pass."
-		if out.Databases == 0 {
-			out.Summary = fmt.Sprintf("%d hosts, no databases registered yet.", out.Hosts)
-		}
+	if out.Databases == 0 {
+		out.Summary += ". No databases registered yet. Connect one to check recovery."
+	} else if out.Healthy {
+		out.Summary += ". No critical or warning conditions detected. Use safety_check before a change."
 	}
 	var b textBuilder
 	b.line("%s", out.Summary)
+	if len(out.Hostnames) > 0 {
+		b.line("Hosts: %s", strings.Join(out.Hostnames, ", "))
+	}
+	for _, v := range out.Inventory {
+		backup, proof := v.BackupStatus, v.RestoreTestStatus
+		if v.LastBackup != nil {
+			backup += " (" + v.LastBackup.UTC().Format(time.RFC3339) + ")"
+		}
+		if v.LastRestoreTest != nil {
+			proof += " (" + v.LastRestoreTest.UTC().Format(time.RFC3339) + ")"
+		}
+		b.line("%s on %s (%s, %s) · backup %s · restore test %s", v.Database, v.Host, protocol.EngineDisplayName(v.Engine), v.Status, backup, proof)
+	}
 	writeProblems(&b, out.Problems)
 	return text(b), out, nil
 }
@@ -755,6 +809,7 @@ func taskText(d TaskDetail) textBuilder {
 		}
 		b.line("Restore point %q at LSN %s: %s", r.Name, r.LSN, state)
 	}
+	writeRewindResult(&b, d)
 	if d.CheckOK != nil {
 		b.line("WAL check: %s", map[bool]string{true: "OK, WAL reaches the repository", false: "not OK"}[*d.CheckOK])
 	}

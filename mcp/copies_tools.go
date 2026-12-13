@@ -268,7 +268,7 @@ func (t *tools) listPreviews(ctx context.Context, ref string) (*sdk.CallToolResu
 		Guidance: "get_preview with an id shows that preview's findings and suggestions."}
 	var b textBuilder
 	if len(ps) == 0 {
-		b.line("No migration previews of %s yet. preview_migration runs one on a fresh copy.", d.Name)
+		b.line("No migration previews of %s yet.", d.Name)
 	} else {
 		b.line("Migration previews of %s, newest first:", d.Name)
 	}
@@ -323,7 +323,7 @@ func previewResult(db string, p protocol.Preview) (*sdk.CallToolResult, PreviewV
 		}
 		switch r.Verdict {
 		case protocol.PreviewSafe:
-			out.Guidance = "The migration looks safe for production. Before running it there, create a restore point (create_restore_point) so it can be undone."
+			out.Guidance = "The preview found no known risks on the copy. Before running the migration in production, confirm that a restore point has been archived."
 		case protocol.PreviewCareful:
 			out.Guidance = "Show the user the findings and suggestions. Apply the suggestions (or get the user's OK) before running it on production, and create a restore point first."
 		case protocol.PreviewDangerous:

@@ -137,7 +137,7 @@ type DatabaseSummary struct {
 	ID              string      `json:"id"`
 	Host            string      `json:"host"`
 	Status          string      `json:"status" jsonschema:"pending_adopt, awaiting_restart, verifying or active"`
-	Engine          string      `json:"engine" jsonschema:"postgresql, mysql, mariadb, mongodb or clickhouse"`
+	Engine          string      `json:"engine" jsonschema:"database engine identifier"`
 	Version         string      `json:"version,omitempty" jsonschema:"the database server's version"`
 	PostgresVersion string      `json:"postgres_version,omitempty"`
 	SizeBytes       int64       `json:"size_bytes,omitempty"`
@@ -186,18 +186,22 @@ func taskView(t protocol.TaskView) TaskView {
 // TaskDetail is a task with its typed result and the end of its log.
 type TaskDetail struct {
 	TaskView
-	Adopt        *AdoptView                   `json:"adopt,omitempty" jsonschema:"result of an adopt task: the plan, or what was applied"`
-	Backup       *protocol.BackupResult       `json:"backup,omitempty"`
-	Drill        *protocol.DrillResult        `json:"drill,omitempty"`
-	CheckOK      *bool                        `json:"check_ok,omitempty" jsonschema:"result of a check task: WAL reached the repository"`
-	RestorePoint *protocol.RestorePointResult `json:"restore_point,omitempty"`
-	Restart      *protocol.RestartResult      `json:"restart,omitempty" jsonschema:"result of a restart a person asked for"`
-	Maintenance  *protocol.MaintenanceResult  `json:"maintenance,omitempty" jsonschema:"result of a health fix a person applied (VACUUM, ending a session, removing an unused index...)"`
-	LogTail      string                       `json:"log_tail,omitempty"`
-	LogBytes     int                          `json:"log_bytes,omitempty" jsonschema:"full log size; log_tail holds only its end when smaller"`
-	LogTruncated bool                         `json:"log_truncated,omitempty"`
-	Done         bool                         `json:"done" jsonschema:"the task has finished (succeeded, failed, lost or cancelled)"`
-	Next         string                       `json:"next,omitempty" jsonschema:"what to do next"`
+	RewindCompare   *RewindCompareView           `json:"rewind_compare,omitempty"`
+	RewindRows      *RewindRowsView              `json:"rewind_rows,omitempty"`
+	RewindCopy      *RewindCopyResultView        `json:"rewind_copy,omitempty"`
+	RewindOperation *RewindOperationView         `json:"rewind_operation,omitempty"`
+	Adopt           *AdoptView                   `json:"adopt,omitempty" jsonschema:"result of an adopt task: the plan, or what was applied"`
+	Backup          *protocol.BackupResult       `json:"backup,omitempty"`
+	Drill           *protocol.DrillResult        `json:"drill,omitempty"`
+	CheckOK         *bool                        `json:"check_ok,omitempty" jsonschema:"result of a check task: WAL reached the repository"`
+	RestorePoint    *protocol.RestorePointResult `json:"restore_point,omitempty"`
+	Restart         *protocol.RestartResult      `json:"restart,omitempty" jsonschema:"result of a restart a person asked for"`
+	Maintenance     *protocol.MaintenanceResult  `json:"maintenance,omitempty" jsonschema:"result of a health fix a person applied (VACUUM, ending a session, removing an unused index...)"`
+	LogTail         string                       `json:"log_tail,omitempty"`
+	LogBytes        int                          `json:"log_bytes,omitempty" jsonschema:"full log size; log_tail holds only its end when smaller"`
+	LogTruncated    bool                         `json:"log_truncated,omitempty"`
+	Done            bool                         `json:"done" jsonschema:"the task has finished (succeeded, failed, lost or cancelled)"`
+	Next            string                       `json:"next,omitempty" jsonschema:"what to do next"`
 }
 
 // AdoptView is an adopt result without the long per-database list.
@@ -291,6 +295,7 @@ func taskDetail(t protocol.TaskView, logTail int) TaskDetail {
 			}
 		}
 	}
+	rewindResult(t, &d)
 	if logTail > 0 && t.Log != "" {
 		d.LogBytes = len(t.Log)
 		d.LogTail = tail(t.Log, logTail)
@@ -323,14 +328,16 @@ func nextStep(t protocol.TaskView, d TaskDetail) string {
 		case protocol.TaskRestorePoint:
 			return "The restore point was not created. Don't run a destructive operation relying on it; check safety_check for the cause."
 		case protocol.TaskRestart:
-			return "The database server's restart failed; the error says why (e.g. restarting from Rowsafe isn't allowed on this server). Tell the user; restarting is theirs to do, and no tool here can."
+			return "The database server's restart failed; the error says why (e.g. restarting from Rowsafe isn't allowed on this server). Tell the user the failure and resolve its cause before retrying an authorized restart."
 		case protocol.TaskMaintenance:
-			return "The health fix didn't run; the error says why in plain words (Rowsafe checks each fix again right before it runs and leaves things alone when they changed). Tell the user; they can apply it again from the dashboard (Pulse, Health, Apply fix) if it still applies. No tool here applies fixes."
+			return "The health fix didn't run; the error says why in plain words (Rowsafe checks each fix again right before it runs and leaves things alone when they changed). Tell the user; they can apply it again from the dashboard (Pulse, Health, Apply fix) if it still applies. Use the available action tools only after the user requests the change."
 		case protocol.TaskSecurityFix:
-			return "The security change didn't go through; the error says why (Rowsafe checks every change with the database first and puts the previous settings back when something is off). Tell the user; they can try again from Pulse, Security in the dashboard. No tool here changes security settings."
-		case protocol.TaskRewindCopy, protocol.TaskRewindDrop, protocol.TaskRewindCompare, protocol.TaskRewindRows,
+			return "The security change didn't go through; the error says why (Rowsafe checks every change with the database first and puts the previous settings back when something is off). Tell the user; they can try again from Pulse, Security in the dashboard. Use the available action tools only after the user requests the change."
+		case protocol.TaskRewindRows:
+			return "Recovery failed. Check for changes already committed in earlier databases. Verify the affected tables before deciding whether to retry."
+		case protocol.TaskRewindCopy, protocol.TaskRewindDrop, protocol.TaskRewindCompare,
 			protocol.TaskRewindInPlace, protocol.TaskRewindUndo, protocol.TaskRewindCleanup:
-			return "This Rewind step failed; the error says why in plain words (a failed rewind in place puts the original data back by itself). Tell the user; they can try again from Rewind in the dashboard. No tool here rewinds."
+			return "This Rewind step failed. Inspect the task result and current database state, including whether rollback succeeded, before proposing another recovery. The user can review recovery options in the Rowsafe dashboard."
 		}
 		return "Read the error and log."
 	}
@@ -343,13 +350,13 @@ func nextStep(t protocol.TaskView, d TaskDetail) string {
 		case !d.Adopt.Applied:
 			return fmt.Sprintf("This is a read-only plan; nothing changed. Show it to the user. If they agree, it is applied with the Turn on backups button in the dashboard, `rowsafe apply %s`, or request_change turn_on_backups. Applying never restarts the database server.", name)
 		case d.Adopt.RestartRequired:
-			return fmt.Sprintf("Settings applied. The database server needs a restart for backups to start; the user restarts it when it suits them (Restart in the dashboard or `rowsafe restart %s` where Rowsafe can restart it, or on the server, e.g. sudo systemctl restart postgresql, mysql, mariadb or mongod, or in Docker: docker compose restart SERVICE). Rowsafe never restarts it on its own, and AI assistants can't. Rowsafe notices the restart and verifies by itself; `rowsafe verify %s` (tool verify_database) checks right away.", name, name)
+			return fmt.Sprintf("Settings applied. The database server needs a restart for backups to start; the user restarts it when it suits them (Restart in the dashboard or `rowsafe restart %s` where Rowsafe can restart it, or on the server, e.g. sudo systemctl restart postgresql, mysql, mariadb or mongod, or in Docker: docker compose restart SERVICE). Get the user's confirmation before an assistant requests a restart. Rowsafe notices the restart and verifies by itself; `rowsafe verify %s` (tool verify_database) checks right away.", name, name)
 		default:
 			return fmt.Sprintf("Settings applied; a verification (check) was queued automatically. Follow it with list_tasks for %s.", name)
 		}
 	case protocol.TaskCheck:
 		if d.CheckOK != nil && *d.CheckOK {
-			return fmt.Sprintf("%s is protected. The first full backup is queued automatically when this was its first check; follow it with list_tasks.", name)
+			return fmt.Sprintf("Verification passed for %s. The first full backup is queued automatically when this was its first check. Follow it with list_tasks and use safety_check to verify current recoverability, including backup and restore-test results.", name)
 		}
 	case protocol.TaskDrill:
 		if d.Drill != nil && !d.Drill.Passed {

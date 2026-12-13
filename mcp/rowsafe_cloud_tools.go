@@ -148,7 +148,10 @@ func (t *tools) addRowsafeCloudReadTools(s *sdk.Server) {
 		Description: "Shows what a new Rowsafe Cloud server can be: each cloud with its regions and sizes (CPUs, memory, disk), the price of an hour and the most a month costs " +
 			"(or the monthly price), the traffic included, where a size is sold out right now, whether servers there can have a standby, whether the organization's pay as you go is active, " +
 			"how many servers it may have, and the databases a new server can get (" + cloudEngineNames(true) + ", where offered) with their versions and ports. " +
-			"Use it before create_cloud_server or clone_to_new_server (request_change) to pick the database, the region and the cheapest size that fits. Read-only.",
+			t.scopedText(
+				"Read-only. No server is created and no charge is incurred.",
+				"Use it before create_cloud_server or clone_to_new_server (request_change) to pick the database, the region and the cheapest size that fits. Read-only.",
+			),
 		Annotations: readOnly("Rowsafe Cloud catalog"),
 	}, t.cloudCatalog)
 
@@ -315,7 +318,7 @@ func (t *tools) listCloudServers(ctx context.Context, _ *sdk.CallToolRequest, _ 
 		b.line("%s", cloudServerLine(v))
 	}
 	if len(out.Servers) == 0 {
-		b.line("Rowsafe hasn't created any servers for this organization. cloud_catalog shows what a Rowsafe Cloud server can be; request_change create_cloud_server asks a person for one.")
+		b.line("Rowsafe hasn't created any servers for this organization.")
 	}
 	return text(b), out, nil
 }
