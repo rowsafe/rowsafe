@@ -218,3 +218,33 @@ func TestOpenAIReviewExamplesReadOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestLimitedAdoptionTaskGuidance(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		applied, restart bool
+		want             string
+	}{
+		{"plan", false, true, "Turn on backups"},
+		{"restart", true, true, "Coordinate the required restart"},
+		{"verify", true, false, "Check list_tasks"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := http.NewServeMux()
+			result, err := json.Marshal(protocol.AdoptResult{Applied: tc.applied, RestartRequired: tc.restart})
+			if err != nil {
+				t.Fatal(err)
+			}
+			api.HandleFunc("GET /v1/tasks/task_setup", func(w http.ResponseWriter, r *http.Request) {
+				_ = json.NewEncoder(w).Encode(protocol.TaskView{ID: "task_setup", Type: protocol.TaskAdopt, Status: protocol.StatusSucceeded, Result: result})
+			})
+			for _, opts := range []Options{{}, {Remote: true, OAuth: true}, {Remote: true, OAuth: true, AllowRestorePoints: true}} {
+				cs := connect(t, api, opts, nil)
+				text, r := callText(t, cs, "get_task", map[string]any{"task_id": "task_setup"})
+				if r.IsError || !strings.Contains(text, tc.want) || strings.Contains(text, "Turn on backups") == tc.applied || strings.Contains(text, "request_change") || strings.Contains(text, "verify_database") {
+					t.Errorf("unexpected guidance for %+v: %s", opts, text)
+				}
+			}
+		})
+	}
+}
