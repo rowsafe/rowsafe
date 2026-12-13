@@ -596,7 +596,16 @@ func (t *tools) getTask(ctx context.Context, _ *sdk.CallToolRequest, in getTaskI
 		if tk.Status == protocol.StatusFailed && (tk.Type == protocol.TaskBackup || tk.Type == protocol.TaskDrill || tk.Type == protocol.TaskCheck || tk.Type == protocol.TaskAdopt) {
 			d.Next = "Inspect the error and task log. Resolve the cause with the server administrator, then retry from the Rowsafe dashboard and check the new task."
 		} else if tk.Type == protocol.TaskAdopt && tk.Status == protocol.StatusSucceeded {
-			d.Next = "Review the adoption result and any pending restart in the dashboard. Check list_tasks for verification and use safety_check to confirm protection."
+			switch {
+			case d.Adopt == nil:
+				d.Next = "The setup task finished without a readable result. Check get_database before deciding how to proceed."
+			case !d.Adopt.Applied:
+				d.Next = "This is a read-only plan. No settings changed. Review the plan and any required restart with the user. To apply it, use Turn on backups in the Rowsafe dashboard."
+			case d.Adopt.RestartRequired:
+				d.Next = "Settings were applied. Coordinate the required restart with the server administrator. After the restart, check list_tasks for verification and use safety_check to confirm protection."
+			default:
+				d.Next = "Settings were applied. Check list_tasks for verification and use safety_check to confirm protection."
+			}
 		}
 	}
 	return text(taskText(d)), d, nil
