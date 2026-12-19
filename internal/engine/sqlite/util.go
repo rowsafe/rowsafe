@@ -5,11 +5,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
+
+	"github.com/rowsafe/rowsafe/internal/sysx"
 )
 
 func openNoFollow(path string, flag int) (*os.File, error) {
-	return os.OpenFile(path, flag|syscall.O_NOFOLLOW, 0)
+	return os.OpenFile(path, flag|sysx.ONoFollow, 0)
 }
 
 // realPath resolves the symbolic links in path (SQLite puts the -wal and

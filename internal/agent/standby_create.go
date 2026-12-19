@@ -386,9 +386,7 @@ func (a *Agent) restoreAsStandby(ctx context.Context, ops standbyOps, rec *stand
 		return err
 	}
 	_ = os.Chmod(rec.DataDir, info.Mode().Perm())
-	if st, ok := info.Sys().(*syscall.Stat_t); ok {
-		_ = os.Lchown(rec.DataDir, -1, int(st.Gid))
-	}
+	copyGroup(rec.DataDir, info)
 	tl.Printf("restoring the latest backup from the primary's bucket into %s", rec.DataDir)
 	out, err := ops.restoreStandby(ctx, rec.Database, rec.DataDir)
 	tl.Output("pgbackrest restore", out)

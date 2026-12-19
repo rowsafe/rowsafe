@@ -9,7 +9,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
+
+	"github.com/rowsafe/rowsafe/internal/sysx"
 
 	"github.com/rowsafe/rowsafe/internal/agent"
 	"github.com/rowsafe/rowsafe/protocol"
@@ -204,8 +205,8 @@ func FindOpen(proc string) []Found {
 			} else {
 				f.JournalMode = "rollback"
 			}
-			if st, ok := fi.Sys().(*syscall.Stat_t); ok {
-				f.UID, f.GID = st.Uid, st.Gid
+			if st, ok := sysx.StatOf(fi); ok {
+				f.UID, f.GID = st.UID, st.GID
 			}
 			if container != "" {
 				f.ContainerPath = target

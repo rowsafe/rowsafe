@@ -17,6 +17,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/rowsafe/rowsafe/internal/sysx"
+
 	"github.com/rowsafe/rowsafe/internal/agent"
 )
 
@@ -235,7 +237,7 @@ func (s scratch) start(ctx context.Context, env agent.EngineEnv, st scratchState
 	cmd.Dir = s.Dir
 	cmd.Stdout, cmd.Stderr = logf, logf
 	cmd.Env = []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=" + s.Dir, "TMPDIR=" + filepath.Join(s.Dir, "tmp")}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.SysProcAttr = sysx.NewSession()
 	_ = os.MkdirAll(filepath.Join(s.Dir, "tmp"), 0o700)
 	if err := cmd.Start(); err != nil {
 		logf.Close()
@@ -342,7 +344,7 @@ func (s scratch) pid() int {
 	if err != nil || pid <= 1 {
 		return 0
 	}
-	if syscall.Kill(pid, 0) != nil {
+	if sysx.Kill(pid, 0) != nil {
 		return 0
 	}
 	if cmdline, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "cmdline")); err == nil {
@@ -359,14 +361,14 @@ func (s scratch) stop() error {
 	if pid == 0 {
 		return nil
 	}
-	_ = syscall.Kill(pid, syscall.SIGTERM)
+	_ = sysx.Kill(pid, syscall.SIGTERM)
 	for range 120 {
 		if s.pid() == 0 {
 			return nil
 		}
 		time.Sleep(250 * time.Millisecond)
 	}
-	_ = syscall.Kill(pid, syscall.SIGKILL)
+	_ = sysx.Kill(pid, syscall.SIGKILL)
 	time.Sleep(500 * time.Millisecond)
 	if s.pid() != 0 {
 		return fmt.Errorf("the temporary Qdrant (pid %d) didn't stop", pid)

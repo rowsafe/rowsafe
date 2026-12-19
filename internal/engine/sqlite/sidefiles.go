@@ -4,7 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"syscall"
+
+	"github.com/rowsafe/rowsafe/internal/sysx"
 )
 
 // SQLite's side files: -wal and -shm (WAL mode), -journal (rollback
@@ -37,7 +38,7 @@ func prepareFiles(path string, files ...string) error {
 	if err != nil {
 		return err
 	}
-	st, ok := fi.Sys().(*syscall.Stat_t)
+	st, ok := sysx.StatOf(fi)
 	if !ok {
 		return nil
 	}
@@ -45,14 +46,14 @@ func prepareFiles(path string, files ...string) error {
 		if _, err := os.Lstat(p); err == nil || !errors.Is(err, os.ErrNotExist) {
 			continue // exists (the app's), or can't tell: SQLite opens it as it is
 		}
-		f, err := os.OpenFile(p, os.O_RDWR|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
+		f, err := os.OpenFile(p, os.O_RDWR|os.O_CREATE|os.O_EXCL|sysx.ONoFollow, 0o600)
 		if errors.Is(err, os.ErrExist) {
 			continue // the app created it meanwhile
 		}
 		if err != nil {
 			return fmt.Errorf("the Rowsafe agent can't create %s (SQLite needs it next to the database): %w; run the Rowsafe installer again to give it access to the folder", p, err)
 		}
-		perr := matchPermissions(f, fi.Mode().Perm(), st.Uid, st.Gid)
+		perr := matchPermissions(f, fi.Mode().Perm(), st.UID, st.GID)
 		f.Close()
 		if perr != nil {
 			_ = os.Remove(p)
@@ -69,18 +70,18 @@ func adoptCreated(path, side string) error {
 	if err != nil {
 		return err
 	}
-	st, ok := fi.Sys().(*syscall.Stat_t)
+	st, ok := sysx.StatOf(fi)
 	sf, err := os.Stat(side)
 	if err != nil || !ok {
 		return nil
 	}
-	if sst, ok := sf.Sys().(*syscall.Stat_t); !ok || sst.Uid != uint32(os.Geteuid()) || sst.Uid == st.Uid {
+	if sst, ok := sysx.StatOf(sf); !ok || sst.UID != uint32(os.Geteuid()) || sst.UID == st.UID {
 		return nil
 	}
-	f, err := os.OpenFile(side, os.O_RDWR|syscall.O_NOFOLLOW, 0)
+	f, err := os.OpenFile(side, os.O_RDWR|sysx.ONoFollow, 0)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	return matchPermissions(f, fi.Mode().Perm(), st.Uid, st.Gid)
+	return matchPermissions(f, fi.Mode().Perm(), st.UID, st.GID)
 }

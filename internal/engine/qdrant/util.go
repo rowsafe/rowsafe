@@ -8,7 +8,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
+
+	"github.com/rowsafe/rowsafe/internal/sysx"
 )
 
 func humanBytes(n int64) string {
@@ -53,11 +54,11 @@ func existingParent(path string) string {
 
 // diskUsage is the size and free space of path's filesystem.
 func diskUsage(path string) (total, free int64, err error) {
-	var st syscall.Statfs_t
-	if err := syscall.Statfs(existingParent(path), &st); err != nil {
+	u, err := sysx.DiskUsage(existingParent(path))
+	if err != nil {
 		return 0, 0, err
 	}
-	return int64(uint64(st.Blocks) * uint64(st.Bsize)), int64(uint64(st.Bavail) * uint64(st.Bsize)), nil
+	return int64(u.Total), int64(u.Avail), nil
 }
 
 // ensureSpace refuses work that wouldn't fit on dir's filesystem.

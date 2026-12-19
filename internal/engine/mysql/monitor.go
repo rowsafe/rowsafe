@@ -9,8 +9,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
+
+	"github.com/rowsafe/rowsafe/internal/sysx"
 
 	"github.com/rowsafe/rowsafe/collect"
 	"github.com/rowsafe/rowsafe/protocol"
@@ -166,10 +167,9 @@ func (s *server) monitor(ctx context.Context) (*protocol.DatabaseMonitoring, err
 
 	var datadir string
 	if db.QueryRowContext(ctx, "SELECT @@datadir").Scan(&datadir) == nil {
-		var fs syscall.Statfs_t
-		if syscall.Statfs(datadir, &fs) == nil && fs.Blocks > 0 {
-			total := float64(fs.Blocks) * float64(fs.Bsize)
-			free := float64(fs.Bavail) * float64(fs.Bsize)
+		if fs, err := sysx.DiskUsage(datadir); err == nil && fs.Total > 0 {
+			total := float64(fs.Total)
+			free := float64(fs.Avail)
 			m[collect.MDiskTotalBytes], m[collect.MDiskFreeBytes] = total, free
 			m[collect.MDiskFreePct] = 100 * free / total
 		}

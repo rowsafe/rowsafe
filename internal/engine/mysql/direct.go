@@ -10,8 +10,9 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
+
+	"github.com/rowsafe/rowsafe/internal/sysx"
 
 	mysqldriver "github.com/go-sql-driver/mysql"
 
@@ -328,11 +329,11 @@ func (l *textLog) String() string {
 
 // totalBytes is the size of the file system holding dir.
 func totalBytes(dir string) (int64, error) {
-	var st syscall.Statfs_t
-	if err := syscall.Statfs(dir, &st); err != nil {
+	u, err := sysx.DiskUsage(dir)
+	if err != nil {
 		return 0, err
 	}
-	return int64(st.Blocks) * int64(st.Bsize), nil
+	return int64(u.Total), nil
 }
 
 // ownDataDir reports whether dir, the server's @@datadir, is that server's

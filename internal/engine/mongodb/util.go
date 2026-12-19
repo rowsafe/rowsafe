@@ -5,7 +5,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"syscall"
+
+	"github.com/rowsafe/rowsafe/internal/sysx"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 
@@ -53,11 +54,11 @@ func checkTools(env agent.EngineEnv) error {
 }
 
 func freeBytes(path string) (int64, error) {
-	var st syscall.Statfs_t
-	if err := syscall.Statfs(path, &st); err != nil {
+	u, err := sysx.DiskUsage(path)
+	if err != nil {
 		return 0, err
 	}
-	return int64(uint64(st.Bavail) * uint64(st.Bsize)), nil
+	return int64(u.Avail), nil
 }
 
 func dirSize(root string) int64 {
@@ -73,9 +74,9 @@ func dirSize(root string) int64 {
 
 // diskUsage is the size and free space of path's filesystem.
 func diskUsage(path string) (total, free int64, err error) {
-	var st syscall.Statfs_t
-	if err := syscall.Statfs(path, &st); err != nil {
+	u, err := sysx.DiskUsage(path)
+	if err != nil {
 		return 0, 0, err
 	}
-	return int64(uint64(st.Blocks) * uint64(st.Bsize)), int64(uint64(st.Bavail) * uint64(st.Bsize)), nil
+	return int64(u.Total), int64(u.Avail), nil
 }

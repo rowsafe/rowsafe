@@ -179,13 +179,6 @@ func checkDataDir(dataDir string) (os.FileInfo, error) {
 	return info, nil
 }
 
-func devOf(info os.FileInfo) uint64 {
-	if st, ok := info.Sys().(*syscall.Stat_t); ok {
-		return uint64(st.Dev) //nolint:unconvert // int32 on darwin
-	}
-	return 0
-}
-
 // keepUntil clamps the keep days.
 func keepUntil(days int, now time.Time) time.Time {
 	if days <= 0 {
@@ -371,9 +364,7 @@ func (a *Agent) rewindInPlace(ctx context.Context, db protocol.DatabaseSpec, p p
 		if err := os.Chmod(f.DataDir, info.Mode().Perm()); err != nil {
 			return fail("creating the new data directory", err)
 		}
-		if st, ok := info.Sys().(*syscall.Stat_t); ok {
-			_ = os.Lchown(f.DataDir, -1, int(st.Gid))
-		}
+		copyGroup(f.DataDir, info)
 	}
 	tl.Printf("restoring %s (backup %s) into %s", describeTarget(p.Target), cmp.Or(set, "picked by pgBackRest"), restoreDir)
 	out, err := ops.restore(ctx, db, pgbackrest.RestoreOptions{DataDir: restoreDir, Type: typ, Target: target, Exclusive: typ == "xid", Set: set, Timeline: p.Target.Timeline, Repo: p.Target.Repo})
@@ -1009,8 +1000,7 @@ func postmasterAlive(dataDir string) bool {
 	if err != nil || pid <= 0 {
 		return true // being written: assume it runs
 	}
-	err = syscall.Kill(pid, 0)
-	return err == nil || errors.Is(err, syscall.EPERM)
+	return processAlive(pid)
 }
 
 func (o realInPlaceOps) repo(ctx context.Context, db protocol.DatabaseSpec, set string, which int) error {

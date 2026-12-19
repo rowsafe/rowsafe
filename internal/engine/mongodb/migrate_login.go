@@ -9,7 +9,8 @@ import (
 	"os"
 	"regexp"
 	"strconv"
-	"syscall"
+
+	"github.com/rowsafe/rowsafe/internal/sysx"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -140,9 +141,9 @@ func hostAddresses() []string {
 }
 
 func freeBytesAt(dir string) (int64, error) {
-	var st syscall.Statfs_t
-	if err := syscall.Statfs(dir, &st); err != nil {
+	u, err := sysx.DiskUsage(dir)
+	if err != nil {
 		return 0, err
 	}
-	return int64(st.Bavail) * int64(st.Bsize), nil
+	return int64(u.Avail), nil
 }

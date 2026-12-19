@@ -14,7 +14,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -625,11 +624,11 @@ func processOwnsDataDir(pid int, dataDir string) bool {
 // killPostmaster sends SIGQUIT (immediate shutdown), then SIGKILL, to a
 // postmaster verified to serve dataDir.
 func killPostmaster(pid int, dataDir string) error {
-	for _, sig := range []syscall.Signal{syscall.SIGQUIT, syscall.SIGKILL} {
+	for _, hard := range []bool{false, true} {
 		if !processOwnsDataDir(pid, dataDir) {
 			return nil
 		}
-		_ = syscall.Kill(pid, sig)
+		_ = stopProcess(pid, hard)
 		for range 50 {
 			if !processOwnsDataDir(pid, dataDir) {
 				return nil

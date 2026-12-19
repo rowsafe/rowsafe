@@ -6,9 +6,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
+
+	"github.com/rowsafe/rowsafe/internal/sysx"
 
 	"github.com/rowsafe/rowsafe/internal/objstore"
 	"github.com/rowsafe/rowsafe/internal/objstore/s3gw"
@@ -93,7 +94,7 @@ func TestGiveToClickHouse(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if st, ok := fi.Sys().(*syscall.Stat_t); !ok || st.Uid == 0 || st.Gid == 0 {
+		if st, ok := sysx.StatOf(fi); !ok || st.UID == 0 || st.GID == 0 {
 			t.Fatalf("%s is still root's", p)
 		}
 	}

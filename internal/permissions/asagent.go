@@ -9,7 +9,6 @@ import (
 	"os/user"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -44,7 +43,9 @@ func ReadAsAgentFunc(agentUser string) (func(path string, max int64, remove bool
 		cmd.Args = append(args, "--", path)
 		cmd.Dir = "/"
 		cmd.Env = []string{"PATH=/usr/bin:/bin"}
-		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid), Groups: []uint32{}}}
+		if err := runAs(cmd, uint32(uid), uint32(gid)); err != nil {
+			return nil, err
+		}
 		stdout, stderr := &capped{max: int(max) + 1}, &capped{max: 2000}
 		cmd.Stdout, cmd.Stderr = stdout, stderr
 		err := cmd.Run()

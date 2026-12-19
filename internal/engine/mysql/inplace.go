@@ -11,8 +11,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
+
+	"github.com/rowsafe/rowsafe/internal/sysx"
 
 	"github.com/rowsafe/rowsafe/internal/agent"
 	"github.com/rowsafe/rowsafe/protocol"
@@ -136,11 +137,12 @@ func within(dir, p string) bool {
 }
 
 func devOf(path string) (uint64, error) {
-	var st syscall.Stat_t
-	if err := syscall.Stat(path, &st); err != nil {
+	fi, err := os.Stat(path)
+	if err != nil {
 		return 0, err
 	}
-	return uint64(st.Dev), nil
+	st, _ := sysx.StatOf(fi)
+	return st.Dev, nil
 }
 
 // preflightInPlace checks everything a rewind (or undo) needs before
@@ -176,7 +178,7 @@ func (s *server) preflightInPlace(ctx context.Context, root string, needBytes in
 	if !info.IsDir() {
 		return f, fmt.Errorf("the data directory %s is not a directory (a symbolic link?): rewinding in place isn't available for that layout", f.DataDir)
 	}
-	if st, ok := info.Sys().(*syscall.Stat_t); ok && int(st.Uid) != os.Getuid() {
+	if st, ok := sysx.StatOf(info); ok && int(st.UID) != os.Getuid() {
 		return f, fmt.Errorf("the data directory %s doesn't belong to the agent's user", f.DataDir)
 	}
 	if err := os.MkdirAll(root, 0o700); err != nil {
@@ -518,7 +520,7 @@ func waitGone(ctx context.Context, pidFile string) error {
 		if b, err := os.ReadFile(pidFile); err == nil {
 			pid, _ = strconv.Atoi(strings.TrimSpace(string(b)))
 		}
-		if pid <= 0 || syscall.Kill(pid, 0) != nil || zombie(pid) {
+		if pid <= 0 || sysx.Kill(pid, 0) != nil || zombie(pid) {
 			return nil
 		}
 		if time.Now().After(deadline) {

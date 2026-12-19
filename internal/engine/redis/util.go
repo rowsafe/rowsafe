@@ -11,7 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
+
+	"github.com/rowsafe/rowsafe/internal/sysx"
 )
 
 func humanBytes(n int64) string {
@@ -46,20 +47,20 @@ func commas(n int64) string {
 }
 
 func freeBytes(path string) (int64, error) {
-	var st syscall.Statfs_t
-	if err := syscall.Statfs(path, &st); err != nil {
+	u, err := sysx.DiskUsage(path)
+	if err != nil {
 		return 0, err
 	}
-	return int64(uint64(st.Bavail) * uint64(st.Bsize)), nil
+	return int64(u.Avail), nil
 }
 
 // diskUsage is the size and free space of path's filesystem.
 func diskUsage(path string) (total, free int64, err error) {
-	var st syscall.Statfs_t
-	if err := syscall.Statfs(path, &st); err != nil {
+	u, err := sysx.DiskUsage(path)
+	if err != nil {
 		return 0, 0, err
 	}
-	return int64(uint64(st.Blocks) * uint64(st.Bsize)), int64(uint64(st.Bavail) * uint64(st.Bsize)), nil
+	return int64(u.Total), int64(u.Avail), nil
 }
 
 // existingParent is path or its nearest existing parent (for statfs).

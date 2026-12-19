@@ -15,6 +15,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/rowsafe/rowsafe/internal/sysx"
+
 	"github.com/rowsafe/rowsafe/internal/agent"
 	"github.com/rowsafe/rowsafe/protocol"
 )
@@ -273,7 +275,7 @@ func (s scratch) pid() int {
 	if err != nil || pid <= 1 {
 		return 0
 	}
-	if syscall.Kill(pid, 0) != nil {
+	if sysx.Kill(pid, 0) != nil {
 		return 0
 	}
 	if cmdline, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "cmdline")); err == nil {
@@ -297,7 +299,7 @@ func (s scratch) stop() error {
 		_, _ = c.do(ctx, "SHUTDOWN", "NOSAVE")
 		c.Close()
 	} else {
-		_ = syscall.Kill(pid, syscall.SIGTERM)
+		_ = sysx.Kill(pid, syscall.SIGTERM)
 	}
 	for range 60 {
 		if s.pid() == 0 {
@@ -305,7 +307,7 @@ func (s scratch) stop() error {
 		}
 		time.Sleep(250 * time.Millisecond)
 	}
-	_ = syscall.Kill(pid, syscall.SIGKILL)
+	_ = sysx.Kill(pid, syscall.SIGKILL)
 	time.Sleep(500 * time.Millisecond)
 	if s.pid() != 0 {
 		return fmt.Errorf("the temporary server (pid %d) didn't stop", pid)

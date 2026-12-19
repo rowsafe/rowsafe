@@ -34,7 +34,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"go.yaml.in/yaml/v3"
@@ -326,8 +325,8 @@ func (a *Applier) safeDir(dir string) error {
 	if !fi.IsDir() || fi.Mode()&fs.ModeSymlink != 0 {
 		return fmt.Errorf("%s is not a directory", dir)
 	}
-	if st, ok := fi.Sys().(*syscall.Stat_t); ok && os.Getuid() == 0 &&
-		(a.AgentUID >= 0 && int(st.Uid) == a.AgentUID || a.AgentUID < 0 && st.Uid != 0) {
+	if st, ok := ownerOf(fi); ok && os.Getuid() == 0 &&
+		(a.AgentUID >= 0 && st.uid == a.AgentUID || a.AgentUID < 0 && st.uid != 0) {
 		return fmt.Errorf("%s belongs to the agent's user; Rowsafe's helper doesn't write there", dir)
 	}
 	if fi.Mode().Perm()&0o002 != 0 {
@@ -521,8 +520,8 @@ func (a *Applier) applyMongo(r Request, file string, st *state, backup string) (
 		return nil, err
 	}
 	uid, gid := -1, -1
-	if sys, ok := fi.Sys().(*syscall.Stat_t); ok {
-		uid, gid = int(sys.Uid), int(sys.Gid)
+	if o, ok := ownerOf(fi); ok {
+		uid, gid = o.uid, o.gid
 	}
 	if err := writeAtomic(file, out.Bytes(), fi.Mode().Perm(), uid, gid); err != nil {
 		return nil, err

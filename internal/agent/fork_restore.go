@@ -501,9 +501,7 @@ func (a *Agent) forkRestore(ctx context.Context, p protocol.ForkRestoreParams, t
 		return fail("creating the fork's data directory", err)
 	}
 	_ = os.Chmod(rec.DataDir, info.Mode().Perm())
-	if st, ok := info.Sys().(*syscall.Stat_t); ok {
-		_ = os.Lchown(rec.DataDir, -1, int(st.Gid))
-	}
+	copyGroup(rec.DataDir, info)
 	rt.step(p.ForkID, protocol.ForkStepRestore, fmt.Sprintf("Downloading %s's backup (%s)", cmp.Or(p.Source.Name, p.Source.Stanza), humanBytes(src.sizeBytes)))
 	tl.Printf("restoring %s as it was at %s (backup %s) into %s", cmp.Or(p.Source.Name, p.Source.Stanza), describeTarget(p.Target),
 		cmp.Or(set, "picked by pgBackRest"), rec.DataDir)
