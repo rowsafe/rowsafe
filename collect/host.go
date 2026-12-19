@@ -96,8 +96,9 @@ func parseMeminfo(data string) map[string]float64 {
 	return out
 }
 
-// hostCollector reads host metrics from /proc (Linux). On other systems
-// only disk metrics are reported.
+// hostCollector reads host metrics from /proc (Linux), or from Windows
+// itself (host_windows.go). On other systems only disk metrics are
+// reported.
 type hostCollector struct {
 	procRoot string
 	prevCPU  *cpuTimes
@@ -136,10 +137,12 @@ func (h *hostCollector) collect(dataDirs []string) map[string]float64 {
 			out[HSwapUsed] = max(st-m["SwapFree"], 0)
 		}
 	}
+	h.platformMetrics(out) // Windows: CPU and memory (host_windows.go)
 	// The fullest filesystem holding a data directory is the one that
-	// matters; with no known data directory, fall back to /.
+	// matters; with no known data directory, fall back to / (C:\ on
+	// Windows).
 	if len(dataDirs) == 0 {
-		dataDirs = []string{"/"}
+		dataDirs = []string{rootDir()}
 	}
 	worst := -1.0
 	for _, dir := range dataDirs {

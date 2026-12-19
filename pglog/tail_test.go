@@ -166,3 +166,13 @@ func TestCollectorSettingsAndBackoff(t *testing.T) {
 		}
 	}
 }
+
+func TestFileID(t *testing.T) {
+	a := fileID(0x1234, 0, 42)
+	if a == 0 || a != fileID(0x1234, 0, 42) {
+		t.Fatal("not stable")
+	}
+	if a == fileID(0x1234, 0, 43) || a == fileID(0x1234, 1, 42) || a == fileID(0x9999, 0, 42) {
+		t.Error("different files share an id")
+	}
+}
