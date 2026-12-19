@@ -201,6 +201,12 @@ func (a *Agent) drillFrom(ctx context.Context, db protocol.DatabaseSpec, taskID 
 	if err != nil {
 		return nil, err
 	}
+	if a.streamed(db) { // pgstream.go: Rowsafe's own backups, no pgBackRest
+		err = a.drillRestore(ctx, drillSource{backups: a.streamBackups(db), stanza: db.Stanza, major: prod.Major(),
+			sizeBytes: prod.TotalSizeBytes, preload: prod.SharedPreloadLibraries, databases: prod.Databases,
+			prodDataDir: prod.DataDirectory}, taskID, res, tl)
+		return res, err
+	}
 	if err := a.writeConfig(db, prod); err != nil {
 		return nil, err
 	}
@@ -220,6 +226,7 @@ func (a *Agent) drillFrom(ctx context.Context, db protocol.DatabaseSpec, taskID 
 // this server, or another server's database (fork_verify.go).
 type drillSource struct {
 	cli       pgbackrest.CLI // reads the backups
+	backups   drillBackups   // instead of cli: Rowsafe's own backups (pgstream.go)
 	stanza    string
 	major     int
 	sizeBytes int64
@@ -254,15 +261,24 @@ func (a *Agent) drillRestore(ctx context.Context, src drillSource, id string, re
 		return err
 	}
 	cli := src.cli
-	stanzas, err := cli.Info(ctx)
-	if err != nil {
-		return finishErr(err)
+	var latest string
+	if src.backups != nil {
+		label, err := src.backups.latest(ctx)
+		if err != nil {
+			return finishErr(fmt.Errorf("nothing to restore: %w", err))
+		}
+		latest = label
+	} else {
+		stanzas, err := cli.Info(ctx)
+		if err != nil {
+			return finishErr(err)
+		}
+		backup, err := pgbackrest.LatestBackup(stanzas, src.stanza)
+		if err != nil {
+			return finishErr(fmt.Errorf("nothing to restore: %w", err))
+		}
+		latest = backup.Label
 	}
-	backup, err := pgbackrest.LatestBackup(stanzas, src.stanza)
-	if err != nil {
-		return finishErr(fmt.Errorf("nothing to restore: %w", err))
-	}
-	latest := backup.Label
 	res.BackupLabel = latest
 
 	dir, err := a.drillDir(id, src.prodDataDir)
@@ -310,12 +326,18 @@ func (a *Agent) drillRestore(ctx context.Context, src drillSource, id string, re
 		}
 	}
 
-	cli.Wrap = niceWrap()
 	tl.Printf("restoring backup %s and replaying archived WAL into %s", latest, dataDir)
-	out, err := drillRestoreCmd(ctx, cli, dataDir, filepath.Join(dir, "tablespaces"))
-	tl.Output("pgbackrest restore", out)
-	if err != nil {
-		return finishErr(err)
+	if src.backups != nil {
+		if err := src.backups.restore(ctx, dataDir, filepath.Join(dir, "tablespaces"), protocol.RewindTarget{}, tl); err != nil {
+			return finishErr(err)
+		}
+	} else {
+		cli.Wrap = niceWrap()
+		out, err := drillRestoreCmd(ctx, cli, dataDir, filepath.Join(dir, "tablespaces"))
+		tl.Output("pgbackrest restore", out)
+		if err != nil {
+			return finishErr(err)
+		}
 	}
 	res.RestoredBytes = dirSize(dataDir)
 
