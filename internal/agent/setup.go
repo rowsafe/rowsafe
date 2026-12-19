@@ -69,8 +69,8 @@ func (e *ExitError) Unwrap() error { return e.Err }
 func NewSetup(cfg Config, out, notes io.Writer) (*Setup, error) {
 	data, err := secretstore.ReadFile(filepath.Join(cfg.StateDir, "agent.json"), identityPurpose)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("this server is not connected to Rowsafe yet: the agent connects when it first starts " +
-			"(check it with: systemctl status rowsafe-agent)")
+		return nil, fmt.Errorf("this server is not connected to Rowsafe yet: the agent connects when it first starts "+
+			"(check it with: %s)", agentStatusCommand())
 	}
 	if err != nil {
 		return nil, err
@@ -486,7 +486,7 @@ func (s *Setup) waitTask(ctx context.Context, d protocol.SetupDatabase, timeout 
 			return d, nil
 		}
 		if time.Now().After(deadline) {
-			return d, fmt.Errorf("the Rowsafe agent hasn't finished after %s. Is it running? Check with: systemctl status rowsafe-agent", timeout)
+			return d, fmt.Errorf("the Rowsafe agent hasn't finished after %s. Is it running? Check with: %s", timeout, agentStatusCommand())
 		}
 		select {
 		case <-ctx.Done():

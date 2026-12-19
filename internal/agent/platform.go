@@ -79,3 +79,11 @@ func (a *Agent) checkWindows(ctx context.Context, db protocol.DatabaseSpec, tl *
 	tl.Printf("connected to PostgreSQL %s on port %d", in.ServerVersion, db.Port)
 	return &protocol.CheckResult{Inspect: in}, fmt.Errorf("checking backups: %w", errNotOnWindows)
 }
+
+// agentStatusCommand is how a person checks the agent runs.
+func agentStatusCommand() string {
+	if fullPlatform() {
+		return "systemctl status rowsafe-agent"
+	}
+	return "rowsafe-agent.exe service status"
+}
