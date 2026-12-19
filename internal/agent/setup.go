@@ -17,6 +17,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rowsafe/rowsafe/internal/secretstore"
+
 	"github.com/rowsafe/rowsafe/internal/pginspect"
 	"github.com/rowsafe/rowsafe/protocol"
 )
@@ -65,7 +67,7 @@ func (e *ExitError) Unwrap() error { return e.Err }
 
 // NewSetup loads the agent's identity (written when the agent enrolled).
 func NewSetup(cfg Config, out, notes io.Writer) (*Setup, error) {
-	data, err := os.ReadFile(filepath.Join(cfg.StateDir, "agent.json"))
+	data, err := secretstore.ReadFile(filepath.Join(cfg.StateDir, "agent.json"), identityPurpose)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("this server is not connected to Rowsafe yet: the agent connects when it first starts " +
 			"(check it with: systemctl status rowsafe-agent)")

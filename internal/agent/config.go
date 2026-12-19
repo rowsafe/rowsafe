@@ -158,22 +158,22 @@ func ConfigFromEnv() (Config, error) {
 	c := Config{
 		ControlURL:       strings.TrimRight(env("ROWSAFE_URL", protocol.DefaultAPIURL), "/"),
 		EnrollToken:      env("ROWSAFE_ENROLL_TOKEN", ""),
-		StateDir:         env("ROWSAFE_STATE_DIR", "/var/lib/rowsafe"),
-		ConfigDir:        env("ROWSAFE_CONFIG_DIR", "/etc/rowsafe/pgbackrest"),
-		LogDir:           env("ROWSAFE_LOG_DIR", "/var/log/rowsafe"),
-		DrillDir:         env("ROWSAFE_DRILL_DIR", "/var/lib/rowsafe/drills"),
+		StateDir:         env("ROWSAFE_STATE_DIR", defaultPath("/var/lib/rowsafe")),
+		ConfigDir:        env("ROWSAFE_CONFIG_DIR", defaultPath("/etc/rowsafe/pgbackrest")),
+		LogDir:           env("ROWSAFE_LOG_DIR", defaultPath("/var/log/rowsafe")),
+		DrillDir:         env("ROWSAFE_DRILL_DIR", defaultPath("/var/lib/rowsafe/drills")),
 		DrillPreload:     env("ROWSAFE_DRILL_PRELOAD", DrillPreloadAuto),
-		PGUser:           env("ROWSAFE_PG_USER", "postgres"),
-		PGBinDir:         env("ROWSAFE_PG_BIN_DIR", "/usr/lib/postgresql/%d/bin"),
-		PgBackRestBin:    env("ROWSAFE_PGBACKREST_BIN", "/usr/bin/pgbackrest"),
-		InstallDir:       env("ROWSAFE_INSTALL_DIR", "/opt/rowsafe"),
+		PGUser:           env("ROWSAFE_PG_USER", platformDefault("postgres", WindowsPGRole)),
+		PGBinDir:         env("ROWSAFE_PG_BIN_DIR", platformDefault("/usr/lib/postgresql/%d/bin", windowsBase("ProgramFiles", os.Getenv)+`\PostgreSQL\%d\bin`)),
+		PgBackRestBin:    env("ROWSAFE_PGBACKREST_BIN", defaultPath("/usr/bin/pgbackrest")),
+		InstallDir:       env("ROWSAFE_INSTALL_DIR", defaultPath("/opt/rowsafe")),
 		Mode:             env("ROWSAFE_MODE", ModeNative),
 		SpoolDir:         env("ROWSAFE_SPOOL_DIR", "/rowsafe-spool"),
-		RestartAllowFile: env("ROWSAFE_RESTART_ALLOW_FILE", "/etc/rowsafe/restart-allowed"),
-		RestartResultDir: env("ROWSAFE_RESTART_RESULT_DIR", "/run/rowsafe-pg-restart"),
-		RestartHelper:    env("ROWSAFE_RESTART_HELPER", "/usr/local/lib/rowsafe/rowsafe-pg-restart"),
+		RestartAllowFile: env("ROWSAFE_RESTART_ALLOW_FILE", defaultPath("/etc/rowsafe/restart-allowed")),
+		RestartResultDir: env("ROWSAFE_RESTART_RESULT_DIR", defaultPath("/run/rowsafe-pg-restart")),
+		RestartHelper:    env("ROWSAFE_RESTART_HELPER", defaultPath("/usr/local/lib/rowsafe/rowsafe-pg-restart")),
 		Storage:          env("ROWSAFE_STORAGE", protocol.StorageOwn),
-		UpdateAllowFile:  env("ROWSAFE_UPDATE_ALLOW_FILE", "/etc/rowsafe/updates-allowed"),
+		UpdateAllowFile:  env("ROWSAFE_UPDATE_ALLOW_FILE", defaultPath("/etc/rowsafe/updates-allowed")),
 		Repo: pgbackrest.Repo{
 			Endpoint:   env("ROWSAFE_REPO_S3_ENDPOINT", ""),
 			Bucket:     env("ROWSAFE_REPO_S3_BUCKET", ""),
@@ -187,9 +187,9 @@ func ConfigFromEnv() (Config, error) {
 		},
 	}
 	c.RestartDir = env("ROWSAFE_RESTART_DIR", filepath.Join(c.StateDir, "restart"))
-	c.CreateClusterAllowFile = env("ROWSAFE_CREATE_CLUSTER_ALLOW_FILE", "/etc/rowsafe/create-cluster-allowed") // fork
-	c.CreatedClustersFile = env("ROWSAFE_CREATED_CLUSTERS_FILE", "/etc/rowsafe/created-clusters")              // fork
-	c.ForkTargetDir = env("ROWSAFE_FORK_TARGET_DIR", "")                                                       // fork
+	c.CreateClusterAllowFile = env("ROWSAFE_CREATE_CLUSTER_ALLOW_FILE", defaultPath("/etc/rowsafe/create-cluster-allowed")) // fork
+	c.CreatedClustersFile = env("ROWSAFE_CREATED_CLUSTERS_FILE", defaultPath("/etc/rowsafe/created-clusters"))              // fork
+	c.ForkTargetDir = env("ROWSAFE_FORK_TARGET_DIR", "")                                                                    // fork
 	c.RewindDir = env("ROWSAFE_REWIND_DIR", filepath.Join(c.StateDir, "rewind"))
 	c.Standby = strings.ToLower(env("ROWSAFE_STANDBY", StandbyOn))
 	for _, fp := range strings.Split(env("ROWSAFE_STANDBY_PEERS", ""), ",") {
@@ -197,7 +197,7 @@ func ConfigFromEnv() (Config, error) {
 			c.StandbyPeers = append(c.StandbyPeers, fp)
 		}
 	}
-	c.DockerControlSocket = env("ROWSAFE_DOCKER_CONTROL_SOCKET", "/run/rowsafe-control/control.sock")
+	c.DockerControlSocket = env("ROWSAFE_DOCKER_CONTROL_SOCKET", defaultPath("/run/rowsafe-control/control.sock"))
 	if v := env("ROWSAFE_IMAGE_VARIANT", ""); agentimages.ValidVariant(v) {
 		c.ImageVariant = v
 	}

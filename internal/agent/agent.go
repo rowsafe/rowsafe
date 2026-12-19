@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/rowsafe/rowsafe/internal/secretstore"
+
 	"github.com/rowsafe/rowsafe/collect"
 	"github.com/rowsafe/rowsafe/internal/pgbackrest"
 	"github.com/rowsafe/rowsafe/internal/pginspect"
@@ -161,13 +163,16 @@ func (a *Agent) spoolCLI(stanza string) (pgbackrest.CLI, bool) {
 
 func (a *Agent) statePath() string { return filepath.Join(a.cfg.StateDir, "agent.json") }
 
+// identityPurpose binds agent.json's seal (Windows) to what it is.
+const identityPurpose = "agent.json"
+
 // enrollWait is how long the first enrollment waits for a control plane
 // that is briefly away.
 var enrollWait = 5 * time.Minute
 
 // ensureEnrolled loads saved credentials or enrolls with a one-time token.
 func (a *Agent) ensureEnrolled(ctx context.Context) error {
-	if data, err := os.ReadFile(a.statePath()); err == nil {
+	if data, err := secretstore.ReadFile(a.statePath(), identityPurpose); err == nil {
 		var st state
 		if err := json.Unmarshal(data, &st); err != nil {
 			return fmt.Errorf("reading %s: %w", a.statePath(), err)
@@ -200,9 +205,10 @@ func (a *Agent) ensureEnrolled(ctx context.Context) error {
 	if err := os.MkdirAll(a.cfg.StateDir, 0o700); err != nil {
 		return err
 	}
-	if err := writeFileAtomic(a.statePath(), data, 0o600); err != nil {
+	if err := secretstore.WriteFile(a.statePath(), identityPurpose, data); err != nil { // sealed on Windows
 		return err
 	}
+	_ = secretstore.Delete(a.cfg.StateDir, secretstore.EnrollToken) // used up (Windows keeps it there until now)
 	a.client = newControlClient(a.cfg.ControlURL, resp.AgentToken)
 	a.client.machine = a.machineKey
 	a.log.Info("enrolled; the enrollment token is now used up and can be removed from the environment", "host_id", resp.HostID)
