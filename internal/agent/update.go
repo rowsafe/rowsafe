@@ -37,9 +37,22 @@ var ReleasePublicKey = ""
 //	/var/lib/rowsafe/update/report.json                           (last outcome, resent on heartbeats)
 //	/var/lib/rowsafe/update/failed/<version>.json                 (don't retry too soon)
 //	/var/lib/rowsafe/update/guard-rollback                        (written by the guard script)
-const (
-	binaryName = "rowsafe-agent"
+// On Windows (update_inplace.go) there are no symbolic links to switch:
+//
+//	%ProgramFiles%\Rowsafe\rowsafe-agent.exe                  (the service runs this)
+//	%ProgramFiles%\Rowsafe\versions\<version>\rowsafe-agent.exe
+//	%ProgramFiles%\Rowsafe\rowsafe-agent.exe.old              (the version before, removed at the next start)
+//
+// A switch copies the version's binary next to the running one, renames
+// the running one to .old (Windows allows renaming a running program, not
+// replacing it) and the copy into its place; the agent then exits and the
+// service manager starts it again. The start guard counts boots in Go
+// (windowsStartGuard) instead of the systemd ExecStartPre script.
 
+// binaryName is the agent's file name ("rowsafe-agent.exe" on Windows).
+var binaryName = "rowsafe-agent" + exeSuffix
+
+const (
 	// ProbationConfirmAfter is how long a new version must run, with a
 	// successful heartbeat, before it is confirmed.
 	ProbationConfirmAfter = 60 * time.Second
@@ -64,6 +77,11 @@ type Updater struct {
 	Now        func() time.Time
 	// SelfTest runs the staged binary's self-test and returns its output.
 	SelfTest func(ctx context.Context, binary string) ([]byte, error)
+	// InPlace replaces the binary itself instead of switching a symbolic
+	// link (Windows; update_inplace.go).
+	InPlace bool
+	// fs is how InPlace touches files (tests replace it).
+	fs binFS
 
 	mu        sync.Mutex
 	offer     *protocol.UpdateOffer
@@ -106,7 +124,10 @@ func NewUpdater(cfg Config, logger *slog.Logger) (*Updater, string) {
 		exe, err = filepath.EvalSymlinks(exe)
 	}
 	want := filepath.Join(cfg.InstallDir, "versions", normVersion(Version), binaryName)
-	if err != nil || exe != want {
+	if inPlaceUpdates {
+		want = filepath.Join(cfg.InstallDir, binaryName) // update_inplace.go
+	}
+	if err != nil || !samePath(exe, want) {
 		return nil, fmt.Sprintf("not running from the managed layout (%s, want %s); reinstall with scripts/install.sh", exe, want)
 	}
 	u := &Updater{
@@ -117,6 +138,7 @@ func NewUpdater(cfg Config, logger *slog.Logger) (*Updater, string) {
 		HTTP:       &http.Client{Timeout: 10 * time.Minute},
 		Log:        logger,
 		Now:        time.Now,
+		InPlace:    inPlaceUpdates,
 	}
 	u.SelfTest = u.execSelfTest
 	return u, ""
@@ -142,6 +164,12 @@ func (u *Updater) failedPath(v string) string {
 func (u *Updater) Startup() error {
 	if err := os.MkdirAll(u.StateDir, 0o700); err != nil {
 		return err
+	}
+	if u.InPlace {
+		u.removeOld()               // the binary the last switch set aside
+		if u.startGuard(maxBoots) { // what scripts/rowsafe-agent-guard does under systemd
+			return ErrRestartForUpdate // the previous version is back in place: let it start
+		}
 	}
 	if data, err := os.ReadFile(u.reportPath()); err == nil {
 		var r protocol.UpdateReport
@@ -398,7 +426,7 @@ func (u *Updater) apply(ctx context.Context, offer *protocol.UpdateOffer) error 
 		return nil
 	}
 
-	previous, err := os.Readlink(u.linkPath())
+	previous, err := u.currentRel()
 	if err != nil {
 		return fmt.Errorf("reading %s: %w", u.linkPath(), err)
 	}
@@ -526,6 +554,9 @@ func (u *Updater) swapLink(rel string) error {
 	info, err := os.Stat(filepath.Join(u.InstallDir, clean))
 	if err != nil {
 		return err
+	}
+	if u.InPlace {
+		return u.replaceBinary(clean) // update_inplace.go
 	}
 	if info.Mode()&0o111 == 0 {
 		return fmt.Errorf("%s is not executable", clean)
