@@ -155,6 +155,8 @@ func (a *Agent) fingerprint(ctx context.Context) *protocol.MachineFingerprint {
 	}
 	if id := read("/etc/machine-id"); id != "" {
 		f.MachineID = hashID("machine-id", id)
+	} else if id := platformMachineID(); id != "" { // Windows: MachineGuid (machine_windows.go)
+		f.MachineID = hashID("machine-id", id)
 	}
 	if id := read("/proc/sys/kernel/random/boot_id"); id != "" {
 		f.BootID = hashID("boot", id)

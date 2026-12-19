@@ -272,6 +272,17 @@ func (s *Setup) Discover(ctx context.Context) ([]Cluster, error) {
 	}
 	hostname, _ := os.Hostname()
 
+	var out []Cluster
+	if fullPlatform() {
+		out = append(s.discoverLocalPostgres(ctx), s.discoverEngines(ctx)...)
+	} else {
+		out = s.discoverWindows(ctx) // setup_winpg.go: PostgreSQL only
+	}
+	return mergeRegistered(out, registered, hostname), nil
+}
+
+// discoverLocalPostgres finds the PostgreSQL clusters with a Unix socket.
+func (s *Setup) discoverLocalPostgres(ctx context.Context) []Cluster {
 	byPort := map[int]lsCluster{}
 	sockets, ports := findSockets(socketDirs)
 	if out, err := lsclusters(ctx); err == nil {
@@ -305,7 +316,11 @@ func (s *Setup) Discover(ctx context.Context) ([]Cluster, error) {
 		c.Unit = SystemdUnit(c.DataDir, c.Major, c.Name)
 		out = append(out, c)
 	}
-	out = append(out, s.discoverEngines(ctx)...)
+	return out
+}
+
+// mergeRegistered marks the clusters Rowsafe knows and suggests names.
+func mergeRegistered(out []Cluster, registered []protocol.SetupDatabase, hostname string) []Cluster {
 	for i := range out {
 		c := &out[i]
 		for j := range registered {
@@ -340,7 +355,7 @@ func (s *Setup) Discover(ctx context.Context) ([]Cluster, error) {
 			}
 		}
 	}
-	return out, nil
+	return out
 }
 
 // discoverEngines asks the registered engines (MySQL, ...) for their

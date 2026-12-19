@@ -45,6 +45,9 @@ func (l *taskLog) String() string {
 }
 
 func (a *Agent) runTask(ctx context.Context, task *protocol.Task, tl *taskLog) (any, error) {
+	if err := platformRefusal(task); err != nil { // the Windows preview (platform.go)
+		return nil, err
+	}
 	if protocol.IsStandbyTask(task.Type) {
 		return a.runStandbyTask(ctx, task, tl) // standby*.go
 	}
@@ -167,8 +170,14 @@ func (a *Agent) runTask(ctx context.Context, task *protocol.Task, tl *taskLog) (
 				return nil, err
 			}
 		}
+		if !fullPlatform() {
+			return a.adoptWindows(ctx, db, p, tl) // platform.go
+		}
 		return a.adopt(ctx, db, p, tl)
 	case protocol.TaskCheck:
+		if !fullPlatform() {
+			return a.checkWindows(ctx, db, tl)
+		}
 		return a.check(ctx, db, tl)
 	case protocol.TaskBackup:
 		p := protocol.BackupParams{Type: protocol.BackupFull}
