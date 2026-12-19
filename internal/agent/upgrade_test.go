@@ -444,3 +444,21 @@ func TestUpgradeExpiry(t *testing.T) {
 		t.Errorf("expired upgrade kept: %v", e.asked)
 	}
 }
+
+// The reboot's own shutdown stops the agent: the task stays open (no failure
+// reported) and the reboot mark stays for the agent after the reboot.
+func TestRebootShutdownKeepsTaskOpen(t *testing.T) {
+	e := newUpgradeEnv(t)
+	os.MkdirAll(e.a.cfg.StateDir, 0o700)
+	e.helper = func(id string, args []string) map[string]string {
+		return map[string]string{"id": id, "ok": "1"}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { time.Sleep(50 * time.Millisecond); cancel() }()
+	if _, err := e.a.reboot(ctx, e.db, "task_9", &taskLog{}); !errors.Is(err, errRebooting) {
+		t.Fatalf("err = %v, want errRebooting", err)
+	}
+	if !pathExists(e.a.rebootMarkPath()) {
+		t.Error("reboot mark removed: the next agent can't report the reboot")
+	}
+}

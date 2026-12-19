@@ -632,6 +632,12 @@ func (a *Agent) execute(ctx context.Context, task *protocol.Task, persist bool) 
 	defer cancel()
 	tl := &taskLog{}
 	result, err := a.runTask(tctx, task, tl)
+	if errors.Is(err, errRebooting) && persist && ctx.Err() != nil {
+		// Reporting now would close the task as failed before the server is back:
+		// the agent after the reboot reports how it went (reportInterrupted, afterReboot).
+		log.Info("the server is rebooting; the agent reports this task once it is back")
+		return
+	}
 	if errors.Is(err, errHandedOver) && ctx.Err() != nil { // container_update.go: the next agent reports it
 		log.Info("stopped while the agent's container is replaced; the next agent reports the task")
 		return

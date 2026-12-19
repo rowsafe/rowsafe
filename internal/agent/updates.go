@@ -422,6 +422,10 @@ func (a *Agent) rebootMarkPath() string { return filepath.Join(a.cfg.StateDir, "
 
 var rebootWait = 10 * time.Minute // for the reboot to happen once asked
 
+// errRebooting: the reboot asked for is stopping this agent. The task stays
+// open on disk; the agent that starts after the reboot reports it (afterReboot).
+var errRebooting = errors.New("the server is rebooting")
+
 func (a *Agent) reboot(ctx context.Context, db protocol.DatabaseSpec, taskID string, tl *taskLog) (*protocol.RebootResult, error) {
 	if a.cfg.Container() {
 		return nil, errors.New("the agent runs in Docker here and can't reboot the server")
@@ -448,7 +452,12 @@ func (a *Agent) reboot(ctx context.Context, db protocol.DatabaseSpec, taskID str
 	// (afterReboot). If nothing happens, say so.
 	select {
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			_ = os.Remove(a.rebootMarkPath())
+			return nil, fmt.Errorf("the server was asked to reboot but didn't before the task's time ran out")
+		}
+		// The shutdown: not a failure. Keep the reboot mark for the next agent.
+		return nil, errRebooting
 	case <-time.After(rebootWait):
 	}
 	_ = os.Remove(a.rebootMarkPath())
