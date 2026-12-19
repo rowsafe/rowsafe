@@ -325,10 +325,13 @@ func writeRecoveryConf(dataDir string, t Target, restoreCommand string) error {
 	if !t.latest() {
 		lines = append(lines, [2]string{"recovery_target_action", "promote"})
 	}
+	// A restored copy never archives WAL anywhere (production's own
+	// settings came with the data directory).
+	lines = append(lines, [2]string{"archive_mode", "off"})
 	var b strings.Builder
 	b.WriteString("\n# Rowsafe restore (last setting wins).\n")
 	for _, l := range lines {
-		fmt.Fprintf(&b, "%s = '%s'\n", l[0], strings.ReplaceAll(l[1], "'", "''"))
+		fmt.Fprintf(&b, "%s = %s\n", l[0], confQuote(l[1]))
 	}
 	f, err := os.OpenFile(filepath.Join(dataDir, "postgresql.auto.conf"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
@@ -339,6 +342,12 @@ func writeRecoveryConf(dataDir string, t Target, restoreCommand string) error {
 		return err
 	}
 	return f.Close()
+}
+
+// confQuote quotes a postgresql.conf value: backslashes are escapes there
+// (Windows paths need them doubled), quotes are doubled.
+func confQuote(v string) string {
+	return "'" + strings.NewReplacer(`\`, `\\`, "'", "''").Replace(v) + "'"
 }
 
 // RestoreCommandLine is restore_command for the agent at exe reading the

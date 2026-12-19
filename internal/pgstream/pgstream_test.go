@@ -411,3 +411,15 @@ func TestStatusUpdateAndMessages(t *testing.T) {
 		t.Fatal(ka, err)
 	}
 }
+
+func TestConfQuote(t *testing.T) {
+	for in, want := range map[string]string{
+		`"C:\Program Files\Rowsafe\rowsafe-agent.exe" wal-get`: `'"C:\\Program Files\\Rowsafe\\rowsafe-agent.exe" wal-get'`,
+		`it's`:               `'it''s'`,
+		`/usr/bin/x %f "%p"`: `'/usr/bin/x %f "%p"'`,
+	} {
+		if got := confQuote(in); got != want {
+			t.Errorf("confQuote(%q) = %s, want %s", in, got, want)
+		}
+	}
+}
