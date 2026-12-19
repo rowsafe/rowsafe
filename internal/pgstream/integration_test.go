@@ -475,3 +475,81 @@ func TestStreamSurvivesRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestTimelineSwitch: the shipper streams from a standby that is then
+// promoted; the stream follows the new timeline (history file first), and
+// a restore of the backup taken before the promotion replays both
+// timelines to the latest row.
+func TestTimelineSwitch(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	primary := initCluster(t, 16)
+	pconn := primary.conn(ctx)
+	exec1(t, ctx, pconn, `CREATE TABLE items (id int PRIMARY KEY, pad text)`)
+	insert(t, ctx, pconn, 1, 100)
+
+	root := t.TempDir()
+	standby := &cluster{t: t, data: filepath.Join(root, "data"), sock: shortDir(t), port: newPort(), log: filepath.Join(root, "postgres.log")}
+	run(t, pgTool(t, "pg_basebackup"), "-D", standby.data, "-h", primary.sock, "-p", strconv.Itoa(primary.port), "-U", "postgres", "-R", "-X", "stream", "-c", "fast")
+	standby.conf("hot_standby = on\n")
+	standby.start()
+	sconn := standby.conn(ctx)
+
+	r := &rig{t: t, src: standby, srv: fakes3.New("bkt"), spool: filepath.Join(t.TempDir(), "spool")}
+	t.Cleanup(r.srv.Close)
+	var err error
+	if r.st, err = OpenStore(testRepo(r.srv), "main"); err != nil {
+		t.Fatal(err)
+	}
+	r.startShipper(ctx)
+	m := r.backup(ctx, NewLabel(time.Now()))
+	t.Logf("backup of the standby: %s to %s", m.StartLSN, m.StopLSN)
+
+	insert(t, ctx, pconn, 101, 200)
+	waitRows(t, ctx, sconn, 200)
+
+	run(t, pgTool(t, "pg_ctl"), "-D", standby.data, "-w", "promote")
+	waitPrimary(t, ctx, sconn)
+	insert(t, ctx, sconn, 201, 300)
+	end := currentLSN(t, ctx, sconn)
+	r.flush(ctx, end)
+	if st := r.ship.Status(); st.Timeline != 2 || st.FailedCount != 0 {
+		t.Fatalf("the shipper is on timeline %d with %d failures, want 2 without (%+v)", st.Timeline, st.FailedCount, st)
+	}
+	if _, err := r.st.getBytes(ctx, historyKey(2)); err != nil {
+		t.Fatal("no history file for timeline 2:", err)
+	}
+	rc := r.restore(ctx, t, Target{})
+	if n, max := count(t, ctx, rc.conn(ctx)); n != 300 || max != 300 {
+		t.Fatalf("restored %d rows (max %d), want 300", n, max)
+	}
+}
+
+func waitRows(t *testing.T, ctx context.Context, conn *pgx.Conn, want int) {
+	t.Helper()
+	deadline := time.Now().Add(time.Minute)
+	for {
+		if n, _ := count(t, ctx, conn); n == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the standby didn't reach %d rows", want)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func waitPrimary(t *testing.T, ctx context.Context, conn *pgx.Conn) {
+	t.Helper()
+	deadline := time.Now().Add(time.Minute)
+	for {
+		var rec bool
+		if err := conn.QueryRow(ctx, `SELECT pg_is_in_recovery()`).Scan(&rec); err == nil && !rec {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the standby wasn't promoted")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
