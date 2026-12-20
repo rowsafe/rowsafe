@@ -62,7 +62,7 @@ func TestParseAgentEnv(t *testing.T) {
 }
 
 func TestReadSecretStdin(t *testing.T) {
-	for in, want := range map[string]string{"s3cret\r\n": "s3cret", "s3cret": "s3cret", "a b\nignored\n": "a b"} {
+	for in, want := range map[string]string{"s3cret\r\n": "s3cret", "s3cret": "s3cret", "a b\nignored\n": "a b", "\ufeffs3cret\r\n": "s3cret"} {
 		got, err := readSecretStdin(strings.NewReader(in))
 		if err != nil || string(got) != want {
 			t.Errorf("%q: %q %v", in, got, err)

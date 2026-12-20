@@ -210,7 +210,11 @@ function Agent-Stdin([string]$Value, [string[]]$Arguments) {
     $psi.UseShellExecute = $false
     $psi.RedirectStandardInput = $true
     $p = [System.Diagnostics.Process]::Start($psi)
-    $p.StandardInput.Write($Value + "`n")
+    # Bytes, not the StreamWriter: with a UTF-8 console it would put a byte
+    # order mark in front of the value.
+    $bytes = [Text.Encoding]::UTF8.GetBytes($Value + "`n")
+    $p.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+    $p.StandardInput.BaseStream.Flush()
     $p.StandardInput.Close()
     $p.WaitForExit()
     return $p.ExitCode

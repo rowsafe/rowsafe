@@ -20,5 +20,5 @@ func readSecretLine() string {
 		}
 	}
 	line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-	return strings.TrimRight(line, "\r\n")
+	return strings.TrimRight(strings.TrimPrefix(line, utf8BOM), "\r\n")
 }

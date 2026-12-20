@@ -38,12 +38,16 @@ func readSecretStdin(r io.Reader) ([]byte, error) {
 	if err != nil && !errors.Is(err, io.EOF) {
 		return nil, err
 	}
-	line = strings.TrimRight(line, "\r\n")
+	// PowerShell can put a byte order mark in front of what it pipes in.
+	line = strings.TrimRight(strings.TrimPrefix(line, utf8BOM), "\r\n")
 	if line == "" {
 		return nil, errors.New("nothing on standard input")
 	}
 	return []byte(line), nil
 }
+
+// utf8BOM is the UTF-8 byte order mark.
+const utf8BOM = "\ufeff"
 
 // generatePassphrase is n random letters and digits.
 func generatePassphrase(n int) (string, error) {
