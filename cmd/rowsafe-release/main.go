@@ -52,6 +52,11 @@ Then publish the binaries, and on the control plane run
 // preview).
 var agentPlatforms = []string{"linux/amd64", "linux/arm64", "windows/amd64", "windows/arm64"}
 
+// CLIArtifactKey is the manifest key of the rowsafe CLI for a platform
+// ("cli/windows/amd64"): not an agent platform, so agents and the control
+// plane's update offers never match it.
+func CLIArtifactKey(platform string) string { return "cli/" + platform }
+
 // agentFileName is a platform's agent binary in the dist directory and
 // under the release URL: rowsafe-agent-linux-amd64,
 // rowsafe-agent-windows-amd64.exe.
@@ -182,6 +187,20 @@ func buildManifest(version, baseURL, dist string, releasedAt time.Time) (protoco
 		}
 		a.URL = fmt.Sprintf("%s/%s/%s", base, v, name)
 		m.Artifacts[platform] = a
+	}
+	// The rowsafe CLI for Windows, which install.ps1 installs next to the
+	// agent (checked against this signed manifest like the agent).
+	for _, arch := range []string{"amd64", "arm64"} {
+		name := "rowsafe-windows-" + arch + ".exe"
+		a, err := describeArtifact(filepath.Join(dist, name))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return m, err
+		}
+		a.URL = fmt.Sprintf("%s/%s/%s", base, v, name)
+		m.Artifacts[CLIArtifactKey("windows/"+arch)] = a
 	}
 	_, amd := m.Artifacts["linux/amd64"]
 	_, arm := m.Artifacts["linux/arm64"]

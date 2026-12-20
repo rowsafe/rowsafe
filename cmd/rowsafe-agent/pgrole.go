@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/rowsafe/rowsafe/internal/agent"
@@ -24,6 +25,7 @@ func postgresRole(ctx context.Context, args []string) int {
 	port := fs.Int("port", 5432, "PostgreSQL's port (on 127.0.0.1)")
 	user := fs.String("user", "postgres", "PostgreSQL's superuser")
 	planOnly := fs.Bool("plan", false, "only show what would change")
+	remove := fs.Bool("remove", false, "remove the role, its pg_hba lines and Rowsafe's replication slot instead")
 	yes := fs.Bool("yes", false, "make the changes without asking")
 	if err := fs.Parse(args); err != nil || fs.NArg() > 0 || *port <= 0 || *port > 65535 {
 		fmt.Fprint(os.Stderr, postgresUsage)
@@ -40,6 +42,9 @@ func postgresRole(ctx context.Context, args []string) int {
 		return 1
 	}
 	defer conn.Close(context.WithoutCancel(ctx))
+	if *remove {
+		return removeRole(ctx, conn, *planOnly, *yes)
+	}
 	plan, err := winpg.PlanRole(ctx, conn)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error: reading PostgreSQL's roles and pg_hba.conf:", err)
@@ -79,6 +84,58 @@ func postgresRole(ctx context.Context, args []string) int {
 		return 1
 	}
 	logf("its password is kept in the agent's secret store (%s)", secretstore.DescribeAccess())
+	return 0
+}
+
+// removeRole is `postgres role --remove` (the Windows installer's -Uninstall).
+func removeRole(ctx context.Context, conn *pgx.Conn, planOnly, yes bool) int {
+	plan, err := winpg.PlanRemove(ctx, conn)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		return 1
+	}
+	changes := plan.Changes()
+	if len(changes) == 0 {
+		fmt.Println("Nothing of Rowsafe's is left in this PostgreSQL.")
+		return 0
+	}
+	fmt.Println("Rowsafe will:")
+	for _, c := range changes {
+		fmt.Println("  - " + c)
+	}
+	if planOnly {
+		return 0
+	}
+	if !yes && !confirm(os.Stdin, os.Stdout, "Make these changes?") {
+		fmt.Println("OK, nothing was changed.")
+		return 3
+	}
+	logf := func(f string, a ...any) { fmt.Println("  ok: " + fmt.Sprintf(f, a...)) }
+	if err := winpg.ApplyRemove(ctx, conn, plan, logf); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		return 1
+	}
+	_ = secretstore.Delete(agent.DefaultStateDir(), secretstore.PGPassword)
+	return 0
+}
+
+// postgresFind is `rowsafe-agent postgres find`: the PostgreSQL servers
+// installed on this Windows machine, one tab-separated line each:
+// port version major service state data_dir base_dir ("-" when unknown).
+func postgresFind() int {
+	found, notes := winpg.Discover()
+	for _, n := range notes {
+		fmt.Fprintln(os.Stderr, n)
+	}
+	dash := func(s string) string {
+		if s == "" {
+			return "-"
+		}
+		return s
+	}
+	for _, in := range found {
+		fmt.Printf("%d\t%s\t%d\t%s\t%s\t%s\t%s\n", in.Port, dash(in.Version), in.Major, dash(in.ServiceID), in.State, dash(in.DataDir), dash(in.BaseDir))
+	}
 	return 0
 }
 

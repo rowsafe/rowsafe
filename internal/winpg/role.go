@@ -391,3 +391,119 @@ func scramVerifier(password string, salt []byte, iter int) (string, error) {
 	b64 := base64.StdEncoding.EncodeToString
 	return fmt.Sprintf("SCRAM-SHA-256$%d:%s$%s:%s", iter, b64(salt), b64(stored[:]), b64(serverKey)), nil
 }
+
+// ---- removing it (the installer's -Uninstall)
+
+// hbaMarker starts the lines HBALines adds.
+const hbaMarker = "# Rowsafe: its agent signs in from this server only"
+
+// WithoutHBALines removes the lines HBALines added (the marker line, the
+// rowsafe lines right after it, and the blank line that followed).
+func WithoutHBALines(content []byte) ([]byte, bool) {
+	nl := "\n"
+	if bytes.Contains(content, []byte("\r\n")) {
+		nl = "\r\n"
+	}
+	lines := strings.Split(string(content), nl)
+	var out []string
+	removed := false
+	for i := 0; i < len(lines); i++ {
+		if !strings.HasPrefix(lines[i], hbaMarker) {
+			out = append(out, lines[i])
+			continue
+		}
+		removed = true
+		for i+1 < len(lines) && isAgentHBALine(lines[i+1]) {
+			i++
+		}
+		if i+1 < len(lines) && strings.TrimSpace(lines[i+1]) == "" {
+			i++
+		}
+	}
+	return []byte(strings.Join(out, nl)), removed
+}
+
+func isAgentHBALine(l string) bool {
+	f := strings.Fields(l)
+	return len(f) == 5 && f[0] == "host" && (f[1] == "replication" || f[1] == "all") && f[2] == RoleName && f[3] == Loopback+"/32"
+}
+
+// RemovePlan is what removing the agent's role changes.
+type RemovePlan struct {
+	Slot     bool   // the replication slot rowsafe exists (it keeps WAL until dropped)
+	Role     bool   // the role exists
+	HBAFile  string // pg_hba.conf
+	HBALines bool   // it has the installer's lines
+}
+
+// Changes are the plan in plain words.
+func (p RemovePlan) Changes() []string {
+	var out []string
+	if p.Slot {
+		out = append(out, "drop the replication slot "+DefaultSlotName+" (PostgreSQL stops keeping WAL for Rowsafe)")
+	}
+	if p.HBALines {
+		out = append(out, "remove Rowsafe's lines from "+p.HBAFile+" (a copy first) and reload PostgreSQL's settings")
+	}
+	if p.Role {
+		out = append(out, "drop the PostgreSQL role "+RoleName)
+	}
+	return out
+}
+
+// DefaultSlotName is the replication slot Rowsafe's backups stream from
+// (pgstream.DefaultSlot).
+const DefaultSlotName = "rowsafe"
+
+// PlanRemove reads what removing the role would change.
+func PlanRemove(ctx context.Context, conn *pgx.Conn) (RemovePlan, error) {
+	var p RemovePlan
+	if err := conn.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_replication_slots WHERE slot_name = $1),
+		EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $2), current_setting('hba_file')`, DefaultSlotName, RoleName).
+		Scan(&p.Slot, &p.Role, &p.HBAFile); err != nil {
+		return p, err
+	}
+	if data, err := os.ReadFile(p.HBAFile); err == nil {
+		_, p.HBALines = WithoutHBALines(data)
+	}
+	return p, nil
+}
+
+// ApplyRemove drops the slot, the pg_hba lines and the role.
+func ApplyRemove(ctx context.Context, conn *pgx.Conn, p RemovePlan, logf func(string, ...any)) error {
+	if p.Slot {
+		if _, err := conn.Exec(ctx, `SELECT pg_drop_replication_slot($1)`, DefaultSlotName); err != nil {
+			return fmt.Errorf("dropping the replication slot %s (stop the Rowsafe agent first): %w", DefaultSlotName, err)
+		}
+		logf("dropped the replication slot %s", DefaultSlotName)
+	}
+	if p.HBALines {
+		orig, err := os.ReadFile(p.HBAFile)
+		if err != nil {
+			return err
+		}
+		backup := p.HBAFile + ".rowsafe-" + time.Now().UTC().Format("20060102-150405") + ".bak"
+		if err := os.WriteFile(backup, orig, 0o600); err != nil {
+			return fmt.Errorf("keeping a copy of %s: %w", p.HBAFile, err)
+		}
+		without, _ := WithoutHBALines(orig)
+		if err := writeInPlace(p.HBAFile, without); err != nil {
+			return err
+		}
+		if _, err := conn.Exec(ctx, `SELECT pg_reload_conf()`); err != nil {
+			return err
+		}
+		logf("removed Rowsafe's lines from %s (copy: %s)", p.HBAFile, backup)
+	}
+	if p.Role {
+		var stmt string
+		if err := conn.QueryRow(ctx, `SELECT format('DROP ROLE %I', $1::text)`, RoleName).Scan(&stmt); err != nil {
+			return err
+		}
+		if _, err := conn.Exec(ctx, stmt); err != nil {
+			return fmt.Errorf("dropping the role %s (it may own databases or objects: give them another owner first): %w", RoleName, err)
+		}
+		logf("dropped the role %s", RoleName)
+	}
+	return nil
+}

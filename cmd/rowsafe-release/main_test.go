@@ -214,11 +214,15 @@ func TestManifestWindows(t *testing.T) {
 	write("rowsafe-agent-linux-amd64")
 	write("rowsafe-agent-windows-arm64.exe")
 	write("rowsafe-agent-windows-amd64") // not an agent build: ignored
+	write("rowsafe-windows-amd64.exe")   // the CLI
 	m, err := buildManifest("1.2.3", "https://releases.rowsafe.sh/agent", dist, at)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(m.Artifacts) != 3 {
+	if a := m.Artifacts["cli/windows/amd64"]; a.URL != "https://releases.rowsafe.sh/agent/1.2.3/rowsafe-windows-amd64.exe" {
+		t.Errorf("cli = %+v", a)
+	}
+	if len(m.Artifacts) != 4 {
 		t.Fatalf("artifacts %v", m.Artifacts)
 	}
 	if a := m.Artifacts["windows/arm64"]; a.URL != "https://releases.rowsafe.sh/agent/1.2.3/rowsafe-agent-windows-arm64.exe" || a.Size != int64(len("rowsafe-agent-windows-arm64.exe")) {

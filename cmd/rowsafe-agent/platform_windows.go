@@ -263,7 +263,10 @@ func plainServiceError(err error) string {
 // agentDirs are the folders the service writes, open only to SYSTEM,
 // Administrators and the service account.
 func agentDirs(cfg agent.Config) []string {
-	return []string{cfg.StateDir, cfg.ConfigDir, filepath.Dir(cfg.ConfigDir), cfg.LogDir, cfg.DrillDir, cfg.InstallDir}
+	// Not the install folder (%ProgramFiles%\Rowsafe): it keeps Program
+	// Files' own access list, so everyone can run rowsafe.exe and only
+	// administrators change it.
+	return []string{filepath.Dir(cfg.ConfigDir), cfg.StateDir, cfg.ConfigDir, cfg.LogDir, cfg.DrillDir}
 }
 
 func serviceInstall() error {

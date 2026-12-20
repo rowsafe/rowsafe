@@ -5,6 +5,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/rowsafe/rowsafe/internal/pgstream"
+	"github.com/rowsafe/rowsafe/internal/winpg"
 )
 
 func TestRotatingFile(t *testing.T) {
@@ -78,5 +81,11 @@ func TestGeneratePassphrase(t *testing.T) {
 	b, _ := generatePassphrase(40)
 	if err != nil || len(a) != 40 || a == b || strings.Trim(a, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789") != "" {
 		t.Errorf("%q %q %v", a, b, err)
+	}
+}
+
+func TestSlotNameAgrees(t *testing.T) {
+	if winpg.DefaultSlotName != pgstream.DefaultSlot {
+		t.Errorf("the installer removes slot %q, backups use %q", winpg.DefaultSlotName, pgstream.DefaultSlot)
 	}
 }

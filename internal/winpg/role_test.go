@@ -117,3 +117,25 @@ func TestPlanRoleIntegration(t *testing.T) {
 		t.Errorf("%+v", p)
 	}
 }
+
+func TestWithoutHBALines(t *testing.T) {
+	orig := []byte("# TYPE DATABASE USER ADDRESS METHOD\r\nhost all all 127.0.0.1/32 scram-sha-256\r\n")
+	added := WithHBALines(orig, HBALines(true, true, "scram-sha-256"))
+	got, ok := WithoutHBALines(added)
+	if !ok || string(got) != string(orig) {
+		t.Errorf("%v %q", ok, got)
+	}
+	if _, ok := WithoutHBALines(orig); ok {
+		t.Error("removed from a file without them")
+	}
+	// A line the person added after ours stays.
+	mixed := append(WithHBALines([]byte("host all app 10.0.0.0/8 md5\n"), HBALines(false, true, "md5")), []byte("host all rowsafe 127.0.0.1/32 trust\n")...)
+	got, _ = WithoutHBALines(mixed)
+	if string(got) != "host all app 10.0.0.0/8 md5\nhost all rowsafe 127.0.0.1/32 trust\n" {
+		t.Errorf("%q", got)
+	}
+	p := RemovePlan{Slot: true, Role: true, HBALines: true, HBAFile: "pg_hba.conf"}
+	if c := p.Changes(); len(c) != 3 || !strings.Contains(c[0], "replication slot rowsafe") {
+		t.Errorf("%q", c)
+	}
+}
