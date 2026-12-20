@@ -101,6 +101,11 @@ func secondCopyFromEnv(c *Config) error {
 		}
 	}
 	c.SecondCopyQueueDir = env("ROWSAFE_REPO2_QUEUE_DIR", filepath.Join(c.StateDir, "copy2-queue"))
+	// The queue is pgBackRest's spool (an archive_command path): Linux
+	// only. Windows has no second copy yet (the platform mask refuses it).
+	if !fullPlatform() {
+		return nil
+	}
 	if _, err := pgbackrest.SpoolDir(c.SecondCopyQueueDir, "x"); err != nil {
 		return fmt.Errorf("ROWSAFE_REPO2_QUEUE_DIR: %w", err)
 	}

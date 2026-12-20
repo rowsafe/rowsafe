@@ -132,6 +132,7 @@ jobs:
           export ROWSAFE_TEST_DATABASE_URL="postgres://postgres:${PGPASSWORD}@127.0.0.1:5432/postgres?sslmode=disable"
           go test ./internal/winpg/... ./internal/secretstore/... ./internal/sysx/... ./cmd/rowsafe-agent/... ./cmd/rowsafe-release/...
           go test -run 'TestPrivate' ./internal/pgstream/
+          go test -run 'TestConfigFromEnvWindows' ./internal/agent/
       - name: Build rowsafe-agent.exe and find PostgreSQL in the registry
         shell: pwsh
         run: |

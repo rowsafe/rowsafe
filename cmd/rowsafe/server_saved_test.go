@@ -51,7 +51,11 @@ func TestServerClusterSidecar(t *testing.T) {
 	if _, _, ok := serverCluster(t.Context(), "postgres://app@postgres:5432/shop"); ok {
 		t.Error("a compose service's host is this server's outside the agent's container")
 	}
-	if serverCLI() != "sudo rowsafe" {
+	want := "sudo rowsafe"
+	if runtime.GOOS == "windows" {
+		want = "rowsafe (as administrator)"
+	}
+	if serverCLI() != want {
 		t.Errorf("serverCLI() = %q on a server", serverCLI())
 	}
 	t.Setenv("ROWSAFE_MODE", "docker-sidecar")

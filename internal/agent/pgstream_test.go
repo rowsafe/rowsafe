@@ -278,10 +278,20 @@ func TestSlotKeepLimit(t *testing.T) {
 // TestStreamRefusesSecondEntryForOneServer: two database entries for one
 // PostgreSQL server would take turns on its replication slot.
 func TestStreamRefusesSecondEntryForOneServer(t *testing.T) {
-	a := &Agent{cfg: Config{PGBackupMethod: PGBackupStream, PGUser: "postgres", StateDir: t.TempDir()},
+	// Not t.TempDir: the shippers started here may still be writing their
+	// state when the test ends (they stop on cancel, asynchronously).
+	state, err := os.MkdirTemp("", "stream-entries")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &Agent{cfg: Config{PGBackupMethod: PGBackupStream, PGUser: "postgres", StateDir: state},
 		log: slog.New(slog.DiscardHandler)}
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	t.Cleanup(func() {
+		cancel()
+		time.Sleep(200 * time.Millisecond)
+		_ = os.RemoveAll(state)
+	})
 	a.streamRun(ctx)
 	one := protocol.DatabaseSpec{ID: "db1", Name: "shop", Stanza: "shop", Engine: protocol.EnginePostgreSQL, Port: 1, SocketDir: "/nonexistent"}
 	two := one
