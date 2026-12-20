@@ -67,23 +67,24 @@ func platformInit() {
 		applyEnvFile(data, os.LookupEnv, os.Setenv)
 	}
 	state := agent.DefaultStateDir()
-	if _, ok := os.LookupEnv("ROWSAFE_ENROLL_TOKEN"); !ok {
-		if _, err := os.Stat(filepath.Join(state, "agent.json")); err != nil {
-			if tok, err := secretstore.Get(state, secretstore.EnrollToken); err == nil {
-				os.Setenv("ROWSAFE_ENROLL_TOKEN", strings.TrimSpace(string(tok)))
-			}
+	_, err := os.Stat(filepath.Join(state, "agent.json"))
+	enrolled := err == nil
+	for name, env := range secretstore.EnvVars {
+		if _, ok := os.LookupEnv(env); ok {
+			continue
 		}
-	}
-	if _, ok := os.LookupEnv("PGPASSWORD"); !ok {
-		if pw, err := secretstore.Get(state, secretstore.PGPassword); err == nil {
-			os.Setenv("PGPASSWORD", string(pw))
+		if name == secretstore.EnrollToken && enrolled {
+			continue // used once: the agent has its own token now
+		}
+		if v, err := secretstore.Get(state, name); err == nil {
+			os.Setenv(env, strings.TrimRight(string(v), "\r\n"))
 		}
 	}
 }
 
 // windowsCommands are the commands the agent has on Windows.
 var windowsCommands = []string{"run", "inspect", "setup", "selftest", "version", "key", "secret", "service",
-	"sql-shapes", "-h", "--help", "help"}
+	"sql-shapes", "wal-get", "storage", "-h", "--help", "help"}
 
 // platformCommand runs the Windows-only commands, the service itself, and
 // refuses the commands that need Linux. ok is false for the rest.
@@ -438,8 +439,10 @@ const secretUsage = `rowsafe-agent secret - the agent's secrets on this server (
   rowsafe-agent secret delete NAME
   rowsafe-agent secret has NAME             exit 0 when NAME is set, 1 when not
 
-NAME is enroll-token (the one-time rse_ token, until the agent has used it)
-or pg-password (the password of the agent's PostgreSQL role). Secrets are
+NAME is enroll-token (the one-time rse_ token, until the agent has used it),
+pg-password (the password of the agent's PostgreSQL role), repo-key and
+repo-key-secret (the backup bucket's keys) or repo-passphrase (the backups'
+encryption passphrase). Secrets are
 sealed with Windows DPAPI for this machine; ` + "only SYSTEM, Administrators and NT SERVICE\\RowsafeAgent can read them." + `
 `
 

@@ -1,12 +1,10 @@
 package secretstore
 
 import (
-	"bytes"
-	"crypto/sha1" //nolint:gosec // the service SID algorithm is SHA-1, defined by Windows
-	"encoding/binary"
-	"fmt"
+	"bytes" //nolint:gosec // the service SID algorithm is SHA-1, defined by Windows
 	"strings"
-	"unicode/utf16"
+
+	"github.com/rowsafe/rowsafe/protocol"
 )
 
 // sealedMagic starts a DPAPI-sealed file (Windows).
@@ -25,31 +23,16 @@ func isSealed(data []byte) ([]byte, bool) {
 }
 
 // ServiceName is the agent's Windows service.
-const ServiceName = "RowsafeAgent"
+const ServiceName = protocol.WindowsServiceName
 
-// ServiceSID is the security identifier of a Windows service's virtual
-// account (NT SERVICE\name): S-1-5-80- followed by the SHA-1 of the
-// service name in upper case (UTF-16LE), read as five little-endian
-// 32-bit numbers. It is the same on every machine and exists as soon as
-// the service is created.
-func ServiceSID(service string) string {
-	u := utf16.Encode([]rune(strings.ToUpper(service)))
-	b := make([]byte, 2*len(u))
-	for i, c := range u {
-		binary.LittleEndian.PutUint16(b[2*i:], c)
-	}
-	sum := sha1.Sum(b) //nolint:gosec // see above
-	parts := make([]string, 5)
-	for i := range parts {
-		parts[i] = fmt.Sprint(binary.LittleEndian.Uint32(sum[4*i:]))
-	}
-	return "S-1-5-80-" + strings.Join(parts, "-")
-}
+// ServiceSID is the SID of a Windows service's virtual account
+// (protocol.ServiceSID).
+func ServiceSID(service string) string { return protocol.ServiceSID(service) }
 
 // Well-known SIDs of the accounts a secret file is limited to.
 const (
-	SIDSystem         = "S-1-5-18"     // NT AUTHORITY\SYSTEM
-	SIDAdministrators = "S-1-5-32-544" // BUILTIN\Administrators
+	SIDSystem         = protocol.SIDSystem
+	SIDAdministrators = protocol.SIDAdministrators
 )
 
 // AccessEntry is one entry of the access list a secret file gets.

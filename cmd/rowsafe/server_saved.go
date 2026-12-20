@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -39,6 +40,9 @@ func inSidecar() bool { return os.Getenv("ROWSAFE_MODE") == "docker-sidecar" }
 func serverCLI() string {
 	if inSidecar() {
 		return "rowsafe"
+	}
+	if runtime.GOOS == "windows" {
+		return "rowsafe (as administrator)"
 	}
 	return "sudo rowsafe"
 }
@@ -181,7 +185,7 @@ func protectOnServer(ctx context.Context, s savedDB, d *local.DB, checked, yes, 
 	}
 	port, sock := t.port, t.socket
 	cfg, err := loadConfig()
-	if err != nil && strings.Contains(err.Error(), "sudo rowsafe") {
+	if err != nil && (strings.Contains(err.Error(), "sudo rowsafe") || strings.Contains(err.Error(), "Run as administrator")) {
 		say(asJSON, "\nTo protect it with backups on this server too: sudo rowsafe add %s ...\n", s.Name)
 		return nil, nil
 	}
@@ -245,6 +249,9 @@ func protectOnServer(ctx context.Context, s savedDB, d *local.DB, checked, yes, 
 	say(asJSON, "\nIt runs on this server: Rowsafe can back it up continuously to your storage, with Marks, a weekly restore test and restore to any second.\nChecking what that needs (changes nothing)...\n")
 	if sock == "" && !t.mysql && !t.mongo && !t.redis {
 		sock = "/var/run/postgresql"
+		if runtime.GOOS == "windows" {
+			sock = "127.0.0.1" // PostgreSQL on Windows: TCP on the loopback address
+		}
 	}
 	resp, err := c.CreateDatabase(ctx, protocol.CreateDatabaseRequest{Name: s.Name, Port: port, SocketDir: sock, Engine: engine})
 	if err != nil {

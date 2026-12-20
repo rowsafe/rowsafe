@@ -76,6 +76,13 @@ func (s *Server) Serve(ctx context.Context, path string) error {
 		l.Close()
 		return err
 	}
+	return s.ServeListener(ctx, l, path)
+}
+
+// ServeListener serves on l (the Unix socket, or the named pipe on
+// Windows: ListenPipe) and runs the schedules until ctx ends. where names
+// it in the log.
+func (s *Server) ServeListener(ctx context.Context, l net.Listener, where string) error {
 	srv := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		<-ctx.Done()
@@ -89,7 +96,7 @@ func (s *Server) Serve(ctx context.Context, path string) error {
 	go s.runUpdates(ctx)       // updates.go
 	go s.runLogForwarding(ctx) // logs_forward.go
 	s.serveMetrics(ctx)        // metrics.go
-	s.log.Info("control plane without an account listening", "socket", path)
+	s.log.Info("control plane without an account listening", "socket", where)
 	if err := srv.Serve(l); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
@@ -397,7 +404,9 @@ func (s *Server) register(w http.ResponseWriter, name string, port int, socketDi
 	if socketDir == "" {
 		socketDir = defaultSocket(engine) // as on the hosted control plane
 	}
-	if socketDir != "" && !strings.HasPrefix(socketDir, "/") || socketDir == "" && defaultSocket(engine) != "" { // a path on this Linux server
+	if windowsPG(engine) && socketDir == windowsPGHost {
+		// PostgreSQL on Windows: over TCP on the loopback address (windows.go)
+	} else if socketDir != "" && !strings.HasPrefix(socketDir, "/") || socketDir == "" && defaultSocket(engine) != "" { // a path on this Linux server
 		writeError(w, http.StatusBadRequest, "socket_dir must be an absolute path")
 		return
 	}
@@ -415,6 +424,9 @@ func (s *Server) register(w http.ResponseWriter, name string, port int, socketDi
 				Stanza: name, Port: port, SocketDir: socketDir, Engine: engine, Status: protocol.DBPendingAdopt,
 				RetentionFull: defaultRetentionFull, ScheduleFull: defaultScheduleFull, ScheduleDiff: defaultScheduleDiff,
 				ScheduleDrill: defaultScheduleDrill, CreatedAt: now.UTC()}, StatusSince: now.UTC()}
+			if windowsPG(engine) {
+				windowsPGDefaults(db) // windows.go
+			}
 			if isMongo(engine) {
 				mongoDefaults(db) // mongodb.go
 			}

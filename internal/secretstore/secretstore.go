@@ -1,6 +1,7 @@
 // Package secretstore keeps the agent's small secrets on this server: its
 // token (agent.json), the one-time enrollment token and, on Windows, the
-// password of the agent's own PostgreSQL role.
+// password of the agent's own PostgreSQL role, the backup storage's keys
+// and the backups' passphrase.
 //
 // On Linux and macOS a secret is a file only the agent's user can read
 // (mode 0600 in a 0700 folder), as before. On Windows it is also sealed
@@ -25,10 +26,26 @@ const (
 	// PGPassword is the password of the agent's own PostgreSQL role
 	// (Windows: the agent signs in over TCP, there is no peer login).
 	PGPassword = "pg-password"
+	// The backup storage's keys and the backups' passphrase (Windows: the
+	// installer stores them here instead of agent.env).
+	RepoKey        = "repo-key"        // ROWSAFE_REPO_S3_KEY
+	RepoKeySecret  = "repo-key-secret" // ROWSAFE_REPO_S3_KEY_SECRET
+	RepoPassphrase = "repo-passphrase" // ROWSAFE_REPO_CIPHER_PASS
 )
 
 // Names are the secrets that can be set by name.
-var Names = []string{EnrollToken, PGPassword}
+var Names = []string{EnrollToken, PGPassword, RepoKey, RepoKeySecret, RepoPassphrase}
+
+// EnvVars are the environment variables the agent reads the named secrets
+// into on Windows, where agent.env doesn't hold them (the enrollment
+// token only until the agent has enrolled).
+var EnvVars = map[string]string{
+	EnrollToken:    "ROWSAFE_ENROLL_TOKEN",
+	PGPassword:     "PGPASSWORD",
+	RepoKey:        "ROWSAFE_REPO_S3_KEY",
+	RepoKeySecret:  "ROWSAFE_REPO_S3_KEY_SECRET",
+	RepoPassphrase: "ROWSAFE_REPO_CIPHER_PASS",
+}
 
 // maxSecret bounds a named secret.
 const maxSecret = 4096

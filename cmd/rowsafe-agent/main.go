@@ -345,7 +345,9 @@ func storage(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	return agent.StorageTest(ctx, cfg, os.Stdout, *wait, *own)
+	// Rowsafe's own PostgreSQL backups (the stream method, Windows) use
+	// the agent's S3 client too.
+	return agent.StorageTest(ctx, cfg, os.Stdout, *wait, *own || cfg.PGBackupMethod == agent.PGBackupStream)
 }
 
 // storagePut is rowsafe-agent storage put NAME: stdin becomes NAME in the

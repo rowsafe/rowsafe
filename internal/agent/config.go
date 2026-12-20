@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -278,9 +279,17 @@ func ConfigFromEnv() (Config, error) {
 		if c.EnrollToken == "" {
 			c.EnrollToken = protocol.LocalEnrollToken
 		}
+	} else if _, ok := protocol.LocalPipe(c.ControlURL); ok {
+		// Without an account on Windows: the same, on a named pipe.
+		if runtime.GOOS != "windows" {
+			return c, fmt.Errorf("ROWSAFE_URL npipe://NAME only works on Windows (use unix://PATH)")
+		}
+		if c.EnrollToken == "" {
+			c.EnrollToken = protocol.LocalEnrollToken
+		}
 	} else if !strings.HasPrefix(c.ControlURL, "https://") && !strings.HasPrefix(c.ControlURL, "http://127.0.0.1") &&
 		!strings.HasPrefix(c.ControlURL, "http://localhost") {
-		return c, fmt.Errorf("ROWSAFE_URL must use https (plain http is only allowed for localhost), or be unix://PATH without an account")
+		return c, fmt.Errorf("ROWSAFE_URL must use https (plain http is only allowed for localhost), or be unix://PATH (npipe://NAME on Windows) without an account")
 	}
 	for _, p := range []string{c.StateDir, c.ConfigDir, c.LogDir, c.DrillDir, c.InstallDir, c.RestartDir, c.RestartAllowFile, c.RestartResultDir, c.RestartHelper, c.RewindDir, c.UpdateAllowFile, c.SecondCopyQueueDir,
 		c.CreateClusterAllowFile, c.CreatedClustersFile} {

@@ -561,8 +561,7 @@ func (a *Agent) machineStart(ctx context.Context, enrolled bool) error {
 // noAccount: the agent's control plane is its own, on this server
 // (internal/localcp).
 func (a *Agent) noAccount() bool {
-	_, ok := protocol.LocalSocket(a.cfg.ControlURL)
-	return ok
+	return protocol.IsLocal(a.cfg.ControlURL)
 }
 
 func (a *Agent) logHold(h *protocol.MachineHeld, cur *protocol.MachineFingerprint) {
