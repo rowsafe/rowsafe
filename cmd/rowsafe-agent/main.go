@@ -136,6 +136,8 @@ func main() {
 		os.Exit(controlBridge(os.Args[2:]))
 	case "sql-shapes": // internal: the index advisor's parser process
 		os.Exit(sqlShapes())
+	case "wal-get": // restore_command of Rowsafe's own PostgreSQL backups (walget.go)
+		os.Exit(walGet(ctx, os.Args[2:]))
 	case "version":
 		fmt.Println(agent.Version)
 	case "-h", "--help", "help":

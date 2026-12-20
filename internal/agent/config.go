@@ -123,6 +123,13 @@ type Config struct {
 	ImageVariant string
 	// Copies configures Guard's preview and safe copies (copies_state.go).
 	Copies CopiesConfig
+	// PGBackupMethod is how PostgreSQL databases are backed up
+	// (ROWSAFE_PG_BACKUP_METHOD): PGBackupPgBackRest (default) or
+	// PGBackupStream (Rowsafe's own, the only one on Windows); and
+	// PGStreamDatabases those that use the stream method anyway
+	// (ROWSAFE_PG_STREAM_DATABASES, names or stanzas). pgstream.go.
+	PGBackupMethod    string
+	PGStreamDatabases []string
 }
 
 // ROWSAFE_STANDBY values.
@@ -206,6 +213,9 @@ func ConfigFromEnv() (Config, error) {
 		return c, err
 	}
 	if err := sftpRepoFromEnv(&c); err != nil {
+		return c, err
+	}
+	if err := pgBackupMethodFromEnv(&c); err != nil { // pgstream.go
 		return c, err
 	}
 	if c.Storage != protocol.StorageOwn && c.Storage != protocol.StorageRowsafe {
