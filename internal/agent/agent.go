@@ -631,11 +631,13 @@ func (a *Agent) archiverStats(ctx context.Context) []protocol.ArchiverStats {
 			continue
 		}
 		if a.streamed(db) {
-			out = append(out, a.streamArchiver(ctx, db)) // pgstream.go: WAL streams from a slot
+			stats := a.streamArchiver(ctx, db) // pgstream.go: WAL streams from a slot
+			stats.BackupMethod = protocol.BackupMethodStream
+			out = append(out, stats)
 			continue
 		}
 		stats, err := pginspect.Archiver(ctx, a.target(db))
-		stats.DatabaseID = db.ID
+		stats.DatabaseID, stats.BackupMethod = db.ID, protocol.BackupMethodPgBackRest
 		if err != nil {
 			stats.Error = err.Error()
 		} else if a.pusher != nil {

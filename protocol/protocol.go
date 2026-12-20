@@ -277,6 +277,11 @@ type ArchiverStats struct {
 	// plane uses it to notice the restart of a database waiting for one, and
 	// verifies it itself.
 	ArchiveMode string `json:"archive_mode,omitempty"`
+	// BackupMethod is how this PostgreSQL database is backed up:
+	// BackupMethodPgBackRest or BackupMethodStream (the agent's own base
+	// backups and WAL streamed from a replication slot; the default on
+	// Windows). Empty from older agents (pgBackRest) and for other engines.
+	BackupMethod string `json:"backup_method,omitempty"`
 
 	// Docker sidecar agents (Mode "docker-sidecar") archive through a spool:
 	// PostgreSQL's archive_command copies WAL into it and the agent pushes it
@@ -294,6 +299,12 @@ type ArchiverStats struct {
 	PushFailedCount int64      `json:"push_failed_count,omitempty"` // since the agent started
 	LastPushError   string     `json:"last_push_error,omitempty"`
 }
+
+// Backup methods of a PostgreSQL database (ArchiverStats.BackupMethod).
+const (
+	BackupMethodPgBackRest = "pgbackrest"
+	BackupMethodStream     = "stream"
+)
 
 type ClaimResponse struct {
 	Task *Task `json:"task"`

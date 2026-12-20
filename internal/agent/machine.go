@@ -511,7 +511,13 @@ func (a *Agent) machineVerdict(cur *protocol.MachineFingerprint) (*protocol.Mach
 // agent has its identity already (agent.json): one that enrolls now
 // records the machine afresh (a new server, whatever was copied).
 func (a *Agent) machineStart(ctx context.Context, enrolled bool) error {
+	start := time.Now()
 	cur := a.fingerprint(ctx)
+	// Hashed, as every request carries them. took_ms shows the metadata
+	// probe can't hold up the start (two seconds at most, also where no
+	// metadata service answers, as on a server of one's own).
+	a.log.Info("this machine", "identities", cur.IDString(), "machine_id", cur.MachineID,
+		"took_ms", time.Since(start).Milliseconds())
 	a.machine.mu.Lock()
 	a.machine.current = cur
 	a.machine.mu.Unlock()

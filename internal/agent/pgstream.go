@@ -39,8 +39,8 @@ import (
 
 // Backup methods (ROWSAFE_PG_BACKUP_METHOD).
 const (
-	PGBackupPgBackRest = "pgbackrest"
-	PGBackupStream     = pgstream.Method
+	PGBackupPgBackRest = protocol.BackupMethodPgBackRest
+	PGBackupStream     = protocol.BackupMethodStream
 )
 
 // pgBackupMethodFromEnv reads ROWSAFE_PG_BACKUP_METHOD (default pgbackrest,
@@ -142,6 +142,7 @@ type streamState struct {
 	mu       sync.Mutex
 	ctx      context.Context // the agent's run: shippers stop with it, not with a task
 	shippers map[string]*streamShipper
+	running  sync.WaitGroup // the shippers' goroutines (streamWait)
 }
 
 // streamRun ties the shippers to the agent's run context (Run; the first
@@ -207,9 +208,14 @@ func (a *Agent) shipperFor(db protocol.DatabaseSpec) (*pgstream.Shipper, error) 
 		Log:      a.log.With("database_id", db.ID, "stanza", db.Stanza),
 	})
 	m[db.ID] = &streamShipper{sh: sh, db: db, cancel: cancel, seen: time.Now()}
-	go sh.Run(ctx)
+	a.stream.running.Go(func() { sh.Run(ctx) })
 	return sh, nil
 }
+
+// streamWait waits for the shippers to stop, once their context is done
+// (the agent's run, or stopIdleShippers): after it, nothing writes in their
+// spool folders any more.
+func (a *Agent) streamWait() { a.stream.running.Wait() }
 
 // streamClusterKey says where db's server listens (its socket file).
 func streamClusterKey(db protocol.DatabaseSpec) string {

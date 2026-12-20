@@ -41,7 +41,7 @@ Every engine above, with nothing sent to Rowsafe: continuous backups to your own
 
 ### Windows servers (preview)
 
-PostgreSQL 13+ on Windows Server 2019 or newer (x64, ARM64), free and without an account. In a PowerShell opened as Administrator:
+PostgreSQL on Windows Server, free and without an account. In a PowerShell opened as Administrator:
 
 ```powershell
 irm https://rowsafe.sh/install.ps1 | iex
@@ -50,7 +50,7 @@ rowsafe status shop    # from a prompt opened as Administrator; mark, backups, p
 
 The installer checks the release's signature, finds PostgreSQL, asks for its superuser password once (hidden, never stored or sent) to set up Rowsafe's own role, asks for your S3-compatible bucket (keys and passphrase kept on the server with DPAPI), shows the plan, and after your yes runs the agent as the `RowsafeAgent` service, takes the first backup and restore-tests it.
 
-Works today: continuous backups to your bucket (encrypted on the server), restore to any second, Marks, the weekly restore test, restored copies, Pulse (monitoring, findings and fixes, slow queries, index advice, logs, security checks) and Databases & users. Not yet: backups to a folder or Rowsafe Storage, rewind in place and bringing back rows, restarts from Rowsafe, standbys, pooling, file backups, upgrades, self-updates (run the installer again), other engines. Connecting to the dashboard: `-Token rse_...` (preview).
+Checked on every change, on a real Windows Server 2025 (x64) with PostgreSQL 17 ([`scripts/test-windows.ps1`](scripts/test-windows.ps1)): the install, continuous backups to an S3-compatible bucket (encrypted on the server), a Mark, the restore test, a copy restored to the Mark with the exact rows, host metrics (CPU, memory, disk), PostgreSQL's log across a rotation, the service coming back after a crash, and an uninstall that leaves nothing behind. Not yet: backups to a folder or Rowsafe Storage, rewind in place and bringing back rows, restarts from Rowsafe, standbys, pooling, file backups, upgrades, self-updates (run the installer again), other engines. Connecting to the dashboard (`-Token rse_...`) isn't tested on Windows yet.
 
 ## From your laptop
 

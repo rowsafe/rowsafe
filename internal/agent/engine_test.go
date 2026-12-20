@@ -161,6 +161,24 @@ func TestEngineMonitorAndArchiver(t *testing.T) {
 	}
 }
 
+// TestArchiverBackupMethod: a PostgreSQL database backed up with
+// pgBackRest says so in the heartbeat, also when its status can't be read;
+// other engines don't report a backup method.
+func TestArchiverBackupMethod(t *testing.T) {
+	a := &Agent{cfg: Config{StateDir: t.TempDir(), PGBackupMethod: PGBackupPgBackRest}}
+	a.watched = []protocol.DatabaseSpec{{ID: "db_p", Port: 1, SocketDir: t.TempDir()}}
+	got := a.archiverStats(t.Context())
+	if len(got) != 1 || got[0].BackupMethod != protocol.BackupMethodPgBackRest || got[0].Error == "" {
+		t.Errorf("pgbackrest = %+v", got)
+	}
+	f := &fakeEngine{name: protocol.EngineMySQL, archiver: &protocol.ArchiverStats{ArchiveMode: "on"}}
+	withEngine(t, f)
+	a.watched = []protocol.DatabaseSpec{{ID: "db_m", Port: 3306, Engine: protocol.EngineMySQL}}
+	if got := a.archiverStats(t.Context()); len(got) != 1 || got[0].BackupMethod != "" {
+		t.Errorf("mysql = %+v", got)
+	}
+}
+
 func TestRegisterEngineRejects(t *testing.T) {
 	for _, name := range []string{protocol.EnginePostgreSQL, "", "MySQL", "oracle"} {
 		func() {
