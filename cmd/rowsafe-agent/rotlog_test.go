@@ -72,3 +72,11 @@ func TestReadSecretStdin(t *testing.T) {
 		t.Error("empty accepted")
 	}
 }
+
+func TestGeneratePassphrase(t *testing.T) {
+	a, err := generatePassphrase(40)
+	b, _ := generatePassphrase(40)
+	if err != nil || len(a) != 40 || a == b || strings.Trim(a, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789") != "" {
+		t.Errorf("%q %q %v", a, b, err)
+	}
+}

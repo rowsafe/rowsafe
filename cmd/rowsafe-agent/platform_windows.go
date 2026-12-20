@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/eventlog"
 	"golang.org/x/sys/windows/svc/mgr"
+	"golang.org/x/term"
 
 	"github.com/rowsafe/rowsafe/internal/agent"
 	"github.com/rowsafe/rowsafe/internal/secretstore"
@@ -84,7 +86,7 @@ func platformInit() {
 
 // windowsCommands are the commands the agent has on Windows.
 var windowsCommands = []string{"run", "inspect", "setup", "selftest", "version", "key", "secret", "service",
-	"sql-shapes", "wal-get", "storage", "-h", "--help", "help"}
+	"postgres", "sql-shapes", "wal-get", "storage", "-h", "--help", "help"}
 
 // platformCommand runs the Windows-only commands, the service itself, and
 // refuses the commands that need Linux. ok is false for the rest.
@@ -435,7 +437,12 @@ func serviceUninstall() error {
 
 const secretUsage = `rowsafe-agent secret - the agent's secrets on this server (as an administrator)
 
-  rowsafe-agent secret set NAME < value     store NAME, read from standard input (never an argument)
+  rowsafe-agent secret set NAME [--prompt TEXT] [--confirm] [--min N]
+                                            store NAME: typed (hidden) on a console, else one line
+                                            of standard input (never an argument)
+  rowsafe-agent secret generate repo-passphrase
+                                            make and store a passphrase for the backups (40 letters
+                                            and digits) and print it once, to keep
   rowsafe-agent secret delete NAME
   rowsafe-agent secret has NAME             exit 0 when NAME is set, 1 when not
 
@@ -447,27 +454,52 @@ sealed with Windows DPAPI for this machine; ` + "only SYSTEM, Administrators and
 `
 
 func secretCmd(args []string) int {
-	if len(args) != 2 {
+	if len(args) < 2 {
 		fmt.Fprint(os.Stderr, secretUsage)
 		return 2
 	}
 	state := agent.DefaultStateDir()
-	name := args[1]
-	switch args[0] {
+	verb, name := args[0], args[1]
+	fs := flag.NewFlagSet("secret "+verb, flag.ContinueOnError)
+	prompt := fs.String("prompt", "", "set: what to ask for when typed (hidden)")
+	twice := fs.Bool("confirm", false, "set: ask twice when typed")
+	minLen := fs.Int("min", 1, "set: the shortest value accepted")
+	if err := fs.Parse(args[2:]); err != nil || fs.NArg() > 0 {
+		fmt.Fprint(os.Stderr, secretUsage)
+		return 2
+	}
+	fail := func(err error) int {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		return 1
+	}
+	switch verb {
 	case "set":
-		value, err := readSecretStdin(os.Stdin)
+		value, err := readSecretValue(*prompt, *twice, *minLen)
 		if err == nil {
 			err = secretstore.Set(state, name, value)
 		}
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "error:", err)
-			return 1
+			return fail(err)
 		}
+		return 0
+	case "generate":
+		// A passphrase for the backups (40 letters and digits): stored, then
+		// printed once for the person to keep.
+		if name != secretstore.RepoPassphrase {
+			return fail(errors.New("only repo-passphrase can be generated"))
+		}
+		v, err := generatePassphrase(40)
+		if err == nil {
+			err = secretstore.Set(state, name, []byte(v))
+		}
+		if err != nil {
+			return fail(err)
+		}
+		fmt.Println(v)
 		return 0
 	case "delete":
 		if err := secretstore.Delete(state, name); err != nil {
-			fmt.Fprintln(os.Stderr, "error:", err)
-			return 1
+			return fail(err)
 		}
 		return 0
 	case "has":
@@ -478,4 +510,36 @@ func secretCmd(args []string) int {
 	}
 	fmt.Fprint(os.Stderr, secretUsage)
 	return 2
+}
+
+// readSecretValue reads a secret: typed (hidden, twice with confirm) on a
+// console, else one line of standard input.
+func readSecretValue(prompt string, twice bool, minLen int) ([]byte, error) {
+	if !term.IsTerminal(int(os.Stdin.Fd())) {
+		v, err := readSecretStdin(os.Stdin)
+		if err == nil && len(v) < minLen {
+			err = fmt.Errorf("that is %d characters; use at least %d", len(v), minLen)
+		}
+		return v, err
+	}
+	if prompt == "" {
+		prompt = "Value"
+	}
+	for range 5 {
+		fmt.Fprintf(os.Stderr, "%s (hidden): ", prompt)
+		a := readSecretLine()
+		if len(a) < minLen {
+			fmt.Fprintf(os.Stderr, "That is %d characters; use at least %d.\n", len(a), minLen)
+			continue
+		}
+		if twice {
+			fmt.Fprint(os.Stderr, "Type it again (hidden): ")
+			if b := readSecretLine(); b != a {
+				fmt.Fprintln(os.Stderr, "The two don't match. Try again.")
+				continue
+			}
+		}
+		return []byte(a), nil
+	}
+	return nil, errors.New("no value given")
 }

@@ -2,8 +2,10 @@ package main
 
 import (
 	"bufio"
+	"crypto/rand"
 	"errors"
 	"io"
+	"math/big"
 	"strings"
 
 	"github.com/rowsafe/rowsafe/internal/permissions"
@@ -41,4 +43,18 @@ func readSecretStdin(r io.Reader) ([]byte, error) {
 		return nil, errors.New("nothing on standard input")
 	}
 	return []byte(line), nil
+}
+
+// generatePassphrase is n random letters and digits.
+func generatePassphrase(n int) (string, error) {
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+	out := make([]byte, n)
+	for i := range out {
+		k, err := rand.Int(rand.Reader, big.NewInt(int64(len(alphabet))))
+		if err != nil {
+			return "", err
+		}
+		out[i] = alphabet[k.Int64()]
+	}
+	return string(out), nil
 }
