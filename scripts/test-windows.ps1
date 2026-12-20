@@ -366,6 +366,26 @@ Check (@($starts | Select-Object -ExpandProperty identities -Unique).Count -le 1
 $slowest = ($starts | Measure-Object -Property took_ms -Maximum).Maximum
 Check ($slowest -lt 5000) "telling the machine never held up the start (at most $slowest ms; the metadata probe stops after 2 s)"
 
+# GitHub's runners are Azure VMs whose metadata service answers: take it
+# away (a server of one's own has none) and start the agent again.
+$rule = New-NetFirewallRule -DisplayName 'rowsafe-ci: no metadata service' -Direction Outbound -RemoteAddress 169.254.169.254 -Action Block
+try {
+    Restart-Service -Name RowsafeAgent
+    $deadline = (Get-Date).AddSeconds(90)
+    do {
+        Start-Sleep -Seconds 2
+        $code = Run $Cli @('status', $Name)
+    } while ($code -ne 0 -and (Get-Date) -lt $deadline)
+    Check ($code -eq 0) "rowsafe status $Name answers after a start without a metadata service"
+} finally {
+    Remove-NetFirewallRule -InputObject $rule
+}
+$last = @(Get-Content -LiteralPath (Join-Path $DataDir 'logs\agent.log') | Where-Object { $_ -match '"msg":"this machine"' } | ForEach-Object { $_ | ConvertFrom-Json })[-1]
+Write-Host "    machine_id=$($last.machine_id) identities=$($last.identities) took_ms=$($last.took_ms)"
+if ($last.identities -match 'cloud:') { Write-Host '    (the metadata service still answered: the firewall rule did not hold)' -ForegroundColor Yellow }
+Check ($last.machine_id -eq $wantID) 'without a metadata service, the machine ID is still MachineGuid'
+Check ($last.took_ms -lt 5000) "without a metadata service, the start waited $($last.took_ms) ms for it at most"
+
 Step 'What the agent logged'
 $log = Join-Path $DataDir 'logs\agent.log'
 if (Test-Path -LiteralPath $log) {

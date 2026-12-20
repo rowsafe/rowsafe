@@ -157,6 +157,14 @@ func PlanRole(ctx context.Context, conn *pgx.Conn) (RolePlan, error) {
 	if err := rows.Err(); err != nil {
 		return p, err
 	}
+	// EDB's installer (initdb's own pg_hba.conf, scram-sha-256) already has
+	// "host all all 127.0.0.1/32" and "host replication all 127.0.0.1/32":
+	// with it nothing is added (checked on GitHub's windows-2025 runner,
+	// PostgreSQL 17, scripts/test-windows.ps1). The lines matter where
+	// someone narrowed pg_hba.conf (the replication lines removed, or rules
+	// for named roles only), and are added only then: a rule that already
+	// lets the role in is never duplicated, and one that rejects it first
+	// wins over lines added below it, so they go at the top.
 	p.NeedsConn = !LetsIn(rules, "postgres")
 	p.NeedsRepl = !LetsIn(rules, "replication")
 	p.AddHBA = HBALines(p.NeedsRepl, p.NeedsConn, p.Method)
