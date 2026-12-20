@@ -60,3 +60,20 @@ func DescribeAccess() string {
 	}
 	return "only " + strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1] + " can read it"
 }
+
+// SDDL is AccessList as a security descriptor string: full control for
+// each, protected from inheritance; for a directory, inherited by what is
+// created in it. Used to create files and directories with it from the
+// start (no moment with the parent's access list).
+func SDDL(dir bool) string {
+	flags := ""
+	if dir {
+		flags = "OICI"
+	}
+	var b strings.Builder
+	b.WriteString("D:P")
+	for _, e := range AccessList() {
+		b.WriteString("(A;" + flags + ";FA;;;" + e.SID + ")")
+	}
+	return b.String()
+}

@@ -339,6 +339,13 @@ func serviceInstall() error {
 			return fmt.Errorf("limiting access to %s: %w", d, err)
 		}
 	}
+	// agent.env, when it was written before the folders were limited (or
+	// lives elsewhere, ROWSAFE_ENV_FILE): the same access list of its own.
+	if _, err := os.Stat(windowsEnvFile()); err == nil {
+		if err := secretstore.Restrict(windowsEnvFile()); err != nil {
+			return fmt.Errorf("limiting access to %s: %w", windowsEnvFile(), err)
+		}
+	}
 	fmt.Printf("Folders ready; %s.\n", secretstore.DescribeAccess())
 	return nil
 }

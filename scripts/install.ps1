@@ -651,6 +651,8 @@ function Set-Storage($Envs) {
 
 function Start-Agent {
     Step 'Starting the agent'
+    # Again, so agent.env (written since) has the folders' access list.
+    if ((Agent-Show @('service', 'install')) -ne 0) { Fail 'the RowsafeAgent service could not be set up (see above)' }
     $svc = Get-Service -Name $ServiceName
     if ($svc.Status -eq 'Running') {
         Restart-Service -Name $ServiceName

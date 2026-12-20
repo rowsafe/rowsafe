@@ -2,6 +2,7 @@ package secretstore
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"unsafe"
 
@@ -88,4 +89,42 @@ func Restrict(path string) error {
 	}
 	return windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT,
 		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, acl, nil)
+}
+
+// CheckRestricted checks that path's access list is AccessList: protected
+// from inheritance, with entries for those accounts only.
+func CheckRestricted(path string) error {
+	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return err
+	}
+	ctl, _, err := sd.Control()
+	if err != nil {
+		return err
+	}
+	if ctl&windows.SE_DACL_PROTECTED == 0 {
+		return fmt.Errorf("%s inherits its folder's access list", path)
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		return err
+	}
+	if dacl == nil {
+		return fmt.Errorf("%s has no access list (everyone has access)", path)
+	}
+	allowed := map[string]bool{}
+	for _, e := range AccessList() {
+		allowed[e.SID] = true
+	}
+	for i := uint32(0); i < uint32(dacl.AceCount); i++ {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(dacl, i, &ace); err != nil {
+			return err
+		}
+		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart)).String()
+		if !allowed[sid] {
+			return fmt.Errorf("%s also lets %s in", path, sid)
+		}
+	}
+	return nil
 }
