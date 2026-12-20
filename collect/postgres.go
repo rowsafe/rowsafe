@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/rowsafe/rowsafe/internal/pginspect"
+	"github.com/rowsafe/rowsafe/internal/pglocal"
 	"github.com/rowsafe/rowsafe/protocol"
 )
 
@@ -79,15 +80,7 @@ func (t Target) config(dbname string) (*pgx.ConnConfig, error) {
 		pginspect.ForConnString(cfg)
 		return cfg, nil
 	}
-	cfg, err := pgx.ParseConfig("")
-	if err != nil {
-		return nil, err
-	}
-	cfg.Host = t.SocketDir
-	cfg.Port = uint16(t.Port)
-	cfg.User = t.User
-	cfg.Database = dbname
-	return cfg, nil
+	return pglocal.Config(t.SocketDir, t.Port, t.User, dbname)
 }
 
 // statementTimeout bounds every monitoring query: a busy server gets a

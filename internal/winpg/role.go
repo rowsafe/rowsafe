@@ -92,13 +92,24 @@ func (p RolePlan) Changes() []string {
 	return out
 }
 
-// Superuser connects as the PostgreSQL superuser over 127.0.0.1.
-func Superuser(ctx context.Context, port int, user, password string) (*pgx.Conn, error) {
-	cfg, err := pgx.ParseConfig("")
+// loopbackConfig is 127.0.0.1 on port, TLS if the server offers it, else
+// plain, and no other host or port (pgx.ParseConfig("") alone would add
+// localhost:5432 as a fallback).
+func loopbackConfig(port int) (*pgx.ConnConfig, error) {
+	cfg, err := pgx.ParseConfig(fmt.Sprintf("host=%s port=%d sslmode=prefer dbname=postgres", Loopback, port))
 	if err != nil {
 		return nil, err
 	}
-	cfg.Host, cfg.Port, cfg.User, cfg.Password, cfg.Database = Loopback, uint16(port), user, password, "postgres"
+	return cfg, nil
+}
+
+// Superuser connects as the PostgreSQL superuser over 127.0.0.1.
+func Superuser(ctx context.Context, port int, user, password string) (*pgx.Conn, error) {
+	cfg, err := loopbackConfig(port)
+	if err != nil {
+		return nil, err
+	}
+	cfg.User, cfg.Password = user, password
 	cfg.ConnectTimeout = 15 * time.Second
 	cfg.RuntimeParams["application_name"] = "rowsafe-installer"
 	return pgx.ConnectConfig(ctx, cfg)
@@ -352,11 +363,11 @@ func CheckRole(ctx context.Context, port int, password string) error {
 }
 
 func checkOnce(ctx context.Context, port int, password string) error {
-	cfg, err := pgx.ParseConfig("")
+	cfg, err := loopbackConfig(port)
 	if err != nil {
 		return err
 	}
-	cfg.Host, cfg.Port, cfg.User, cfg.Password, cfg.Database = Loopback, uint16(port), RoleName, password, "postgres"
+	cfg.User, cfg.Password = RoleName, password
 	cfg.ConnectTimeout = 10 * time.Second
 	c, err := pgx.ConnectConfig(ctx, cfg)
 	if err != nil {

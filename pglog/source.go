@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/rowsafe/rowsafe/internal/pglocal"
 	"github.com/rowsafe/rowsafe/protocol"
 )
 
@@ -28,14 +29,10 @@ type Target struct {
 }
 
 func (t Target) connect(ctx context.Context) (*pgx.Conn, error) {
-	cfg, err := pgx.ParseConfig("")
+	cfg, err := pglocal.Config(t.SocketDir, t.Port, t.User, "postgres")
 	if err != nil {
 		return nil, err
 	}
-	cfg.Host = t.SocketDir
-	cfg.Port = uint16(t.Port)
-	cfg.User = t.User
-	cfg.Database = "postgres"
 	cfg.ConnectTimeout = 5 * time.Second
 	cfg.RuntimeParams["application_name"] = "rowsafe-agent-logs"
 	cfg.RuntimeParams["statement_timeout"] = "3000"

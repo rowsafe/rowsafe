@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/rowsafe/rowsafe/internal/pglocal"
 	"github.com/rowsafe/rowsafe/protocol"
 )
 
@@ -62,12 +63,9 @@ func (t Target) config(dbname string) (*pgx.ConnConfig, error) {
 		ForConnString(cfg)
 	} else {
 		var err error
-		if cfg, err = pgx.ParseConfig(""); err != nil {
+		if cfg, err = pglocal.Config(t.SocketDir, t.Port, t.User, dbname); err != nil {
 			return nil, err
 		}
-		cfg.Host = t.SocketDir
-		cfg.Port = uint16(t.Port)
-		cfg.User = t.User
 	}
 	cfg.Database = dbname
 	cfg.RuntimeParams["application_name"] = "rowsafe-agent"

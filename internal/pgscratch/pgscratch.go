@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/rowsafe/rowsafe/internal/pglocal"
 )
 
 // Cluster is a running scratch cluster, stopped when the test ends.
@@ -76,11 +77,10 @@ func Start(t *testing.T, settings ...string) *Cluster {
 
 // Connect opens a session to dbname.
 func (c *Cluster) Connect(ctx context.Context, dbname string) (*pgx.Conn, error) {
-	cfg, err := pgx.ParseConfig("")
+	cfg, err := pglocal.Config(c.SocketDir, c.Port, c.User, dbname)
 	if err != nil {
 		return nil, err
 	}
-	cfg.Host, cfg.Port, cfg.User, cfg.Database = c.SocketDir, uint16(c.Port), c.User, dbname
 	return pgx.ConnectConfig(ctx, cfg)
 }
 

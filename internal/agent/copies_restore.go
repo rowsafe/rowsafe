@@ -23,6 +23,7 @@ import (
 
 	"github.com/rowsafe/rowsafe/internal/pgbackrest"
 	"github.com/rowsafe/rowsafe/internal/pginspect"
+	"github.com/rowsafe/rowsafe/internal/pglocal"
 	"github.com/rowsafe/rowsafe/protocol"
 )
 
@@ -202,11 +203,10 @@ func copyConnect(ctx context.Context, t pginspect.Target, dbname string) (*pgx.C
 		defer cancel()
 		return pgx.ConnectConfig(cctx, cfg)
 	}
-	cfg, err := pgx.ParseConfig("")
+	cfg, err := pglocal.Config(t.SocketDir, t.Port, t.User, dbname)
 	if err != nil {
 		return nil, err
 	}
-	cfg.Host, cfg.Port, cfg.User, cfg.Database = t.SocketDir, uint16(t.Port), t.User, dbname
 	cfg.RuntimeParams["application_name"] = copyAppName
 	cfg.RuntimeParams["default_transaction_read_only"] = "off"
 	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)

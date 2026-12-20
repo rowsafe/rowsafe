@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/rowsafe/rowsafe/internal/pginspect"
+	"github.com/rowsafe/rowsafe/internal/pglocal"
 	"github.com/rowsafe/rowsafe/protocol"
 )
 
@@ -56,11 +57,10 @@ type ExtensionUpdate struct{ database, to string }
 func UpdateExtensionIn(ctx context.Context, t pginspect.Target, ext protocol.PGPackagedExtension, dbs []string, tl Log) ([]ExtensionUpdate, error) {
 	var done []ExtensionUpdate
 	for _, db := range dbs {
-		cfg, err := pgx.ParseConfig("")
+		cfg, err := pglocal.Config(t.SocketDir, t.Port, t.User, db)
 		if err != nil {
 			return done, err
 		}
-		cfg.Host, cfg.Port, cfg.User, cfg.Database = t.SocketDir, uint16(t.Port), t.User, db
 		cfg.RuntimeParams["application_name"] = cmp.Or(t.AppName, "rowsafe-agent")
 		cfg.RuntimeParams["lock_timeout"] = "10s"
 		cfg.RuntimeParams["statement_timeout"] = "20min"
