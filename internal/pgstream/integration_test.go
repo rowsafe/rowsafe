@@ -1,11 +1,13 @@
 package pgstream
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -288,7 +290,7 @@ func (r *rig) flush(ctx context.Context, lsn LSN) {
 
 func (r *rig) backup(ctx context.Context, label string) *Manifest {
 	r.t.Helper()
-	m, err := Source{Conn: r.src.config()}.BaseBackup(ctx, r.st, BackupOptions{Label: label, WaitWAL: r.ship.WaitWAL, Logf: r.t.Logf})
+	m, err := Source{Conn: r.src.config()}.BaseBackup(ctx, r.st, BackupOptions{Label: label, WAL: r.ship, Logf: r.t.Logf})
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -306,9 +308,6 @@ func (r *rig) restore(ctx context.Context, t *testing.T, target Target) *cluster
 		r.t.Fatal(err)
 	}
 	cfgPath := filepath.Join(root, "wal-get.json")
-	if err := WriteWALGetConfig(cfgPath, WALGetConfig{Repo: testRepo(r.srv), Stanza: "main", SegmentSize: r.segSize(ctx)}); err != nil {
-		r.t.Fatal(err)
-	}
 	cmd, err := RestoreCommandLine(exe, cfgPath)
 	if err != nil {
 		r.t.Fatal(err)
@@ -319,6 +318,9 @@ func (r *rig) restore(ctx context.Context, t *testing.T, target Target) *cluster
 		r.t.Fatal(err)
 	}
 	r.t.Logf("restored backup %s (%d bytes) for %+v", res.Backup.Label, res.RestoredBytes, target)
+	if err := WriteWALGetConfig(cfgPath, WALGetConfig{Repo: testRepo(r.srv), Stanza: "main", SegmentSize: r.segSize(ctx), Epoch: res.Backup.Epoch}); err != nil {
+		r.t.Fatal(err)
+	}
 	c.conf("archive_mode = off\nhot_standby = off\n")
 	c.start()
 	conn := c.waitConn(ctx)
@@ -358,7 +360,7 @@ func TestBackupMarkRestore(t *testing.T) {
 	}
 	insert(t, ctx, conn, 101, 200)
 
-	mk, err := Source{Conn: r.src.config()}.Mark(ctx, r.st, "before-cleanup", r.ship.FlushTo)
+	mk, err := Source{Conn: r.src.config()}.Mark(ctx, r.st, "before-cleanup", r.ship)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -397,7 +399,7 @@ func TestBackupMarkRestore(t *testing.T) {
 	}
 
 	// A second Mark with the same name returns the first one.
-	again, err := Source{Conn: r.src.config()}.Mark(ctx, r.st, "before-cleanup", r.ship.FlushTo)
+	again, err := Source{Conn: r.src.config()}.Mark(ctx, r.st, "before-cleanup", r.ship)
 	if err != nil || again.LSN != mk.LSN {
 		t.Fatalf("Mark again: %v %v", again, err)
 	}
@@ -437,15 +439,30 @@ func TestStreamSurvivesRestart(t *testing.T) {
 	insert(t, ctx, conn, 9001, 12000)
 	end := currentLSN(t, ctx, conn)
 	r.flush(ctx, end)
-	if err := VerifyWAL(ctx, r.st, m.StartLSN, end, 1, 1<<20); err != nil {
+	if err := VerifyWAL(ctx, r.st, m.Epoch, m.StartLSN, end, 1, 1<<20); err != nil {
 		t.Fatal(err)
+	}
+	// The restart proved the WAL continues (same epoch, no gap), and no
+	// byte was uploaded twice (pieces never overlap).
+	if st := r.ship.Status(); st.Epoch != m.Epoch || st.Gap != "" {
+		t.Fatalf("after a plain restart: epoch %s (want %s), gap %q", st.Epoch, m.Epoch, st.Gap)
+	}
+	pieces, _ := r.st.list(ctx, epochDir(m.Epoch))
+	for name, so := range indexWAL(m.Epoch, pieces) {
+		ps := slices.Clone(so.Pieces)
+		slices.SortFunc(ps, func(a, b walPiece) int { return cmp.Compare(a.From, b.From) })
+		for i := 1; i < len(ps); i++ {
+			if ps[i].From < ps[i-1].To {
+				t.Errorf("%s: pieces %v overlap", name, ps)
+			}
+		}
 	}
 	// Pieces of segments uploaded whole are cleaned up; complete segments
 	// are in the bucket.
 	objs, _ := r.st.list(ctx, walDir)
 	full := 0
 	for _, o := range objs {
-		if _, ok := parseSegmentKey(o.Key); ok {
+		if _, _, ok := parseSegmentKey(o.Key); ok {
 			full++
 		}
 	}
@@ -471,7 +488,7 @@ func TestStreamSurvivesRestart(t *testing.T) {
 	if len(res.Backups) != 1 || res.Backups[0] != m.Label || res.Segments == 0 {
 		t.Fatalf("expire %+v", res)
 	}
-	if err := VerifyWAL(ctx, r.st, m2.StartLSN, m2.StopLSN, 1, 1<<20); err != nil {
+	if err := VerifyWAL(ctx, r.st, m2.Epoch, m2.StartLSN, m2.StopLSN, 1, 1<<20); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -516,7 +533,7 @@ func TestTimelineSwitch(t *testing.T) {
 	if st := r.ship.Status(); st.Timeline != 2 || st.FailedCount != 0 {
 		t.Fatalf("the shipper is on timeline %d with %d failures, want 2 without (%+v)", st.Timeline, st.FailedCount, st)
 	}
-	if _, err := r.st.getBytes(ctx, historyKey(2)); err != nil {
+	if _, err := r.st.getBytes(ctx, historyKey(r.ship.Epoch(), 2)); err != nil {
 		t.Fatal("no history file for timeline 2:", err)
 	}
 	rc := r.restore(ctx, t, Target{})

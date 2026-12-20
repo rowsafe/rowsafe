@@ -25,18 +25,21 @@ import (
 
 // Manifest describes a complete backup (backups/<label>/manifest.json).
 type Manifest struct {
-	Label            string    `json:"label"`
-	Type             string    `json:"type"` // "full" (the only kind for now)
-	Method           string    `json:"method"`
-	ServerVersion    string    `json:"server_version"`
-	VersionNum       int       `json:"server_version_num"`
-	SystemIdentifier string    `json:"system_identifier"`
-	SegmentSize      uint64    `json:"wal_segment_size"`
-	StartLSN         LSN       `json:"start_lsn"`
-	StartTimeline    uint32    `json:"start_timeline"`
-	StopLSN          LSN       `json:"stop_lsn"`
-	StopTimeline     uint32    `json:"stop_timeline"`
-	StartedAt        time.Time `json:"started_at"`
+	Label            string `json:"label"`
+	Type             string `json:"type"` // "full" (the only kind for now)
+	Method           string `json:"method"`
+	ServerVersion    string `json:"server_version"`
+	VersionNum       int    `json:"server_version_num"`
+	SystemIdentifier string `json:"system_identifier"`
+	SegmentSize      uint64 `json:"wal_segment_size"`
+	StartLSN         LSN    `json:"start_lsn"`
+	StartTimeline    uint32 `json:"start_timeline"`
+	StopLSN          LSN    `json:"stop_lsn"`
+	StopTimeline     uint32 `json:"stop_timeline"`
+	// Epoch is the run of WAL (wal/<epoch>/) a restore of this backup
+	// replays: never WAL of another epoch.
+	Epoch     string    `json:"wal_epoch"`
+	StartedAt time.Time `json:"started_at"`
 	// StoppedAt is when PostgreSQL ended the backup: a restore to a time
 	// after it can start from this backup.
 	StoppedAt time.Time `json:"stopped_at"`
@@ -78,9 +81,9 @@ type BackupOptions struct {
 	// Spread lets the backup's checkpoint take its time instead of
 	// starting at once (pgBackRest's start-fast, which Rowsafe turns on).
 	Spread bool
-	// WaitWAL returns once the WAL from from to to is in the bucket, or an
-	// error (Shipper.WaitWAL).
-	WaitWAL func(ctx context.Context, from, to LSN) error
+	// WAL is the WAL stream (the Shipper): the backup waits until the WAL
+	// it needs is in the bucket, in the epoch it started in.
+	WAL WALWaiter
 	// Logf, when set, gets progress lines for the task log.
 	Logf func(format string, args ...any)
 }
@@ -91,11 +94,21 @@ func (o BackupOptions) logf(format string, args ...any) {
 	}
 }
 
+// WALWaiter is what a backup needs of the WAL stream (Shipper).
+type WALWaiter interface {
+	// Epoch is the epoch the stream writes now ("" before it streams).
+	Epoch() string
+	// WaitWAL returns once the WAL from from to to is in epoch without a
+	// gap, or an error (also when the stream moved to another epoch).
+	WaitWAL(ctx context.Context, epoch string, from, to LSN) error
+}
+
 // BaseBackup takes a full backup into st.
 func (s Source) BaseBackup(ctx context.Context, st *Store, o BackupOptions) (*Manifest, error) {
-	if o.WaitWAL == nil {
+	if o.WAL == nil || o.WAL.Epoch() == "" {
 		return nil, errors.New("a backup needs the WAL stream running")
 	}
+	epoch := o.WAL.Epoch()
 	label := o.Label
 	if label == "" {
 		label = NewLabel(time.Now())
@@ -128,7 +141,7 @@ func (s Source) BaseBackup(ctx context.Context, st *Store, o BackupOptions) (*Ma
 		return nil, fmt.Errorf("a backup named %s already exists", label)
 	}
 	m := &Manifest{Label: label, Type: "full", Method: Method, ServerVersion: settings.Version, VersionNum: settings.VersionNum,
-		SystemIdentifier: sys.SystemID, SegmentSize: settings.SegmentSize, StartedAt: time.Now().UTC()}
+		SystemIdentifier: sys.SystemID, SegmentSize: settings.SegmentSize, Epoch: epoch, StartedAt: time.Now().UTC()}
 	o.logf("starting backup %s (PostgreSQL %s)", label, settings.Version)
 	if err := s.runBaseBackup(ctx, rc, st, settings.VersionNum, m, o); err != nil {
 		// What was uploaded has no manifest: it is never restored, and
@@ -137,12 +150,12 @@ func (s Source) BaseBackup(ctx context.Context, st *Store, o BackupOptions) (*Ma
 		return nil, err
 	}
 	o.logf("PostgreSQL ended the backup at %s; waiting until the WAL up to there is in the bucket", m.StopLSN)
-	if err := o.WaitWAL(ctx, m.StartLSN, m.StopLSN); err != nil {
+	if err := o.WAL.WaitWAL(ctx, epoch, m.StartLSN, m.StopLSN); err != nil {
 		_ = st.remove(context.WithoutCancel(ctx), archiveKeys(m))
 		return nil, fmt.Errorf("the backup's files are uploaded, but the WAL it needs (%s to %s) isn't confirmed in the bucket: %w",
 			m.StartLSN, m.StopLSN, err)
 	}
-	if err := VerifyWAL(ctx, st, m.StartLSN, m.StopLSN, m.StopTimeline, m.SegmentSize); err != nil {
+	if err := VerifyWAL(ctx, st, epoch, m.StartLSN, m.StopLSN, m.StopTimeline, m.SegmentSize); err != nil {
 		_ = st.remove(context.WithoutCancel(ctx), archiveKeys(m))
 		return nil, err
 	}

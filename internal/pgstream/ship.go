@@ -3,6 +3,8 @@ package pgstream
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +16,9 @@ import (
 	"sync"
 	"time"
 
+	"hash"
+
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
 )
@@ -38,11 +43,19 @@ import (
 // archive_command and no restart: wal_level=replica and max_wal_senders,
 // PostgreSQL's defaults, are all it needs.
 //
-// After a restart the shipper starts again from the start of the segment
-// holding the slot's position: the segment's first bytes are uploaded
-// again (pieces may overlap; readers take each byte once). Timeline
-// switches end the stream; it goes on with the next timeline (its history
-// file uploaded first) from the start of the segment where it begins.
+// The WAL in the bucket is kept in epochs (store.go): runs known to be one
+// unbroken history. After a restart the shipper only goes on in the same
+// epoch once it has proved the server's WAL continues what is stored: the
+// server's timeline history must contain the stored position, and the last
+// bytes stored (up to 8 KiB, the "tail", whose SHA-256 is in state.json)
+// must come again, unchanged, from the server. That is why the slot is only
+// told the WAL before the tail is safe: the server always sends the tail
+// again. Anything else starts a new epoch (a gap: the next full backup
+// covers it), so WAL of an abandoned history (a server rolled back to a
+// snapshot, a failover to a replica that was behind) is never mixed into a
+// restore. Bytes already stored aren't uploaded again. Timeline switches
+// end the stream; it goes on with the next timeline (its history file
+// uploaded first) from the start of the segment where it begins.
 
 // ShipperConfig configures a Shipper.
 type ShipperConfig struct {
@@ -71,28 +84,47 @@ type Shipper struct {
 	loaded    bool
 	segSize   uint64
 	tli       uint32
-	received  LSN // the next byte expected from the server
-	serverEnd LSN // the server's WAL end, as last sent
-	uploaded  LSN // every byte before it is in the bucket
-	cur       *spoolSeg
-	jobs      []spoolJob
-	forceTo   LSN
-	pending   time.Time // when the oldest bytes of cur not uploaded yet arrived
-	streaming bool
-	lastErr   string
-	connErr   bool
-	settings  string // why streaming can't work ("" when it can)
-	restart   bool   // settings needs a PostgreSQL restart
-	lastSeg   string
-	wake      chan struct{}
-	changed   chan struct{} // closed and replaced when uploaded or streaming changes
+	received  LSN    // the next byte expected from the server
+	serverEnd LSN    // the server's WAL end, as last sent
+	uploaded  LSN    // every byte before it is in the bucket
+	upTli     uint32 // the timeline of the WAL just before uploaded
+	floor     LSN    // the slot's position when this connection started
+	// The tail check of this connection (see above): nothing is uploaded
+	// and nothing is reported safe until verified.
+	verified   bool
+	verifyFrom LSN
+	verifyTo   LSN
+	verifyWant string
+	verifyTli  uint32
+	verifyHash hash.Hash
+	cur        *spoolSeg
+	jobs       []spoolJob
+	forceTo    LSN
+	pending    time.Time // when the oldest bytes of cur not uploaded yet arrived
+	streaming  bool
+	lastErr    string
+	connErr    bool
+	settings   string // why streaming can't work ("" when it can)
+	restart    bool   // settings needs a PostgreSQL restart
+	lastSeg    string
+	wake       chan struct{}
+	changed    chan struct{} // closed and replaced when uploaded or streaming changes
 }
 
 // shipState is kept in SpoolDir/state.json.
 type shipState struct {
 	SystemID string `json:"system_identifier,omitempty"`
+	// Epoch is the run of WAL being written (wal/<epoch>/).
+	Epoch    string `json:"epoch,omitempty"`
 	Uploaded LSN    `json:"uploaded"`
+	// Timeline is the timeline of the WAL just before Uploaded.
 	Timeline uint32 `json:"timeline,omitempty"`
+	// TailSHA256 is the SHA-256 of the bytes [tailStart(Uploaded),
+	// Uploaded) as uploaded ("" when the epoch holds no WAL yet).
+	TailSHA256 string `json:"tail_sha256,omitempty"`
+	// NewEpoch, when set, says why the next connection must start a new
+	// epoch (decided by a connection that found the WAL changed).
+	NewEpoch string `json:"new_epoch,omitempty"`
 	// Since is where the unbroken run of WAL in the bucket starts (0: no
 	// run yet). A backup that started before it can't be restored.
 	Since          LSN        `json:"since"`
@@ -118,6 +150,7 @@ type spoolSeg struct {
 // piece of a segment cut short by a timeline switch.
 type spoolJob struct {
 	name        string
+	tli         uint32
 	n           uint64
 	path        string
 	complete    bool
@@ -156,7 +189,7 @@ func (s *Shipper) saveState() {
 		return
 	}
 	tmp := s.statePath() + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	if err := writePrivateFile(tmp, b); err != nil {
 		return
 	}
 	_ = os.Rename(tmp, s.statePath())
@@ -181,6 +214,92 @@ type errSettings struct{ msg string }
 
 func (e *errSettings) Error() string { return e.msg }
 
+// errNewEpoch ends a connection that found the server's WAL doesn't
+// continue what is stored; the next one starts a new epoch at once.
+var errNewEpoch = errors.New("the WAL in the bucket isn't this server's history any more")
+
+// tailBytes is how much of the last uploaded WAL is checked again after a
+// restart.
+const tailBytes = 8192
+
+// tailStart is where the tail of WAL stored up to u starts: the last
+// tailBytes, within u's segment.
+func tailStart(u LSN, segSize uint64) LSN {
+	if u == 0 {
+		return 0
+	}
+	seg := segStart(segNo(u-1, segSize), segSize)
+	if u-seg > tailBytes {
+		return u - tailBytes
+	}
+	return seg
+}
+
+// slotRecreateReason says why the slot must be made (again): "" when it
+// can be used as it is.
+func slotRecreateReason(slot slotInfo) string {
+	switch {
+	case !slot.Exists:
+		return "the replication slot was missing"
+	case slot.Invalidated != "":
+		return "PostgreSQL invalidated the replication slot (" + slot.Invalidated + ")"
+	case slot.WALStatus == "lost":
+		return "PostgreSQL removed WAL the replication slot held (max_slot_wal_keep_size)"
+	case slot.RestartLSN == 0:
+		return "the replication slot held no WAL"
+	}
+	return ""
+}
+
+// continueEpoch decides whether a connection goes on with the stored state
+// (old, adjusted) or starts a new epoch: fresh on a first start, or with
+// reason (the gap, in plain words) when the server's WAL can't be proved
+// to continue what is stored. start is the slot's position; slotWhy says
+// what happened to the slot when start is past the stored WAL.
+func continueEpoch(old shipState, start LSN, slotWhy string, sys systemInfo, history []timelineSwitch, segSize uint64) (shipState, string, bool) {
+	tail := old.Uploaded
+	if old.TailSHA256 != "" {
+		tail = tailStart(old.Uploaded, segSize)
+	}
+	switch {
+	case old.Epoch == "" || old.SystemID != sys.SystemID:
+		return old, "", true
+	case old.NewEpoch != "":
+		return old, old.NewEpoch, false
+	case !onLineage(old.Timeline, old.Uploaded, sys, history):
+		return old, fmt.Sprintf("PostgreSQL's WAL doesn't continue what was saved: the bucket has WAL up to %s on timeline %d, the server is at %s on timeline %d "+
+			"(restored from a snapshot, or another server took over); the next full backup starts a new restore window",
+			old.Uploaded, old.Timeline, sys.XLogPos, sys.Timeline), false
+	case old.TailSHA256 == "":
+		// The epoch holds no WAL yet (so no backup either): it just
+		// starts where the slot is now.
+		old.Since = segStart(segNo(start, segSize), segSize)
+		old.Uploaded, old.Timeline = old.Since, timelineOf(old.Since, sys.Timeline, history)
+		return old, "", false
+	case start > tail:
+		return old, fmt.Sprintf("WAL from %s to %s wasn't saved (%s); the next full backup covers it", old.Uploaded, start, slotWhy), false
+	}
+	return old, "", false
+}
+
+// onLineage reports whether WAL up to pos on timeline tli is part of the
+// server's history: tli is its timeline or one it came from, and pos isn't
+// past where tli ended (or past the server's WAL on its own timeline).
+func onLineage(tli uint32, pos LSN, sys systemInfo, history []timelineSwitch) bool {
+	if tli == 0 {
+		return false
+	}
+	if tli == sys.Timeline {
+		return pos <= sys.XLogPos
+	}
+	for _, h := range history {
+		if h.TLI == tli {
+			return pos <= h.Switch
+		}
+	}
+	return false
+}
+
 // errConn: PostgreSQL couldn't be reached (reported as the archiver's
 // Error, which the control plane reads as "database unreachable").
 type errConn struct{ err error }
@@ -191,7 +310,7 @@ func (e *errConn) Unwrap() error { return e.err }
 // Run streams until ctx is done, starting again after failures.
 func (s *Shipper) Run(ctx context.Context) {
 	s.loadState()
-	if err := os.MkdirAll(s.cfg.SpoolDir, 0o700); err != nil {
+	if err := mkdirPrivate(s.cfg.SpoolDir); err != nil {
 		s.fail(fmt.Errorf("creating %s: %w", s.cfg.SpoolDir, err))
 	}
 	backoff := 2 * time.Second
@@ -199,11 +318,15 @@ func (s *Shipper) Run(ctx context.Context) {
 		started := time.Now()
 		err := s.session(ctx)
 		s.mu.Lock()
-		s.streaming = false
+		s.streaming, s.verified = false, false
 		s.notify()
 		s.mu.Unlock()
 		if ctx.Err() != nil {
 			return
+		}
+		if errors.Is(err, errNewEpoch) {
+			s.cfg.Log.Warn("PostgreSQL's WAL doesn't continue what is in the bucket; starting a new run of WAL", "err", err)
+			continue
 		}
 		s.fail(err)
 		if time.Since(started) > 5*time.Minute {
@@ -282,18 +405,19 @@ func (s *Shipper) session(ctx context.Context) error {
 	}
 
 	// The slot: create it when missing, or when PostgreSQL removed WAL it
-	// should have kept (max_slot_wal_keep_size).
+	// should have kept (max_slot_wal_keep_size) or invalidated it
+	// otherwise (PostgreSQL 17+: idle_replication_slot_timeout...).
 	slot, err := s.cfg.Source.readSlot(ctx, conn)
 	if err != nil {
 		return err
 	}
 	if slot.Active {
-		return fmt.Errorf("the replication slot %s is in use by another connection", s.cfg.Source.slot())
+		return fmt.Errorf("the replication slot %s is in use by another connection (is another database entry backing up this server?)", s.cfg.Source.slot())
 	}
-	created := false
-	if !slot.Exists || slot.WALStatus == "lost" || slot.RestartLSN == 0 {
+	why := slotRecreateReason(slot)
+	if why != "" {
 		if slot.Exists {
-			s.cfg.Log.Warn("PostgreSQL removed WAL the replication slot held; making it again", "slot", s.cfg.Source.slot(), "wal_status", slot.WALStatus)
+			s.cfg.Log.Warn("making the replication slot again", "slot", s.cfg.Source.slot(), "why", why)
 			if err := rc.dropSlot(ctx, s.cfg.Source.slot()); err != nil {
 				return err
 			}
@@ -301,41 +425,78 @@ func (s *Shipper) session(ctx context.Context) error {
 		if err := rc.createSlot(ctx, s.cfg.Source.slot()); err != nil {
 			return fmt.Errorf("creating the replication slot %s: %w", s.cfg.Source.slot(), err)
 		}
-		created = true
 		if slot, err = s.cfg.Source.readSlot(ctx, conn); err != nil {
 			return err
 		}
 		if slot.RestartLSN == 0 {
 			return errors.New("the new replication slot holds no WAL")
 		}
+	} else {
+		why = "something else moved the replication slot past it"
 	}
 	start := slot.RestartLSN
 	segSize := settings.SegmentSize
 
+	// The server's history, to check the stored WAL is part of it.
+	var history []timelineSwitch
+	if sys.Timeline > 1 {
+		content, err := rc.timelineHistory(ctx, sys.Timeline)
+		if err != nil {
+			return err
+		}
+		if history, err = parseHistory(content); err != nil {
+			return err
+		}
+	}
+
+	// Same epoch, or a new one.
 	s.mu.Lock()
-	if s.state.SystemID != sys.SystemID {
-		s.state = shipState{SystemID: sys.SystemID, ArchivedCount: s.state.ArchivedCount, FailedCount: s.state.FailedCount,
-			LastArchivedAt: s.state.LastArchivedAt, LastFailedAt: s.state.LastFailedAt}
+	old := s.state
+	s.mu.Unlock()
+	old, reason, fresh := continueEpoch(old, start, why, sys, history, segSize)
+	tail := old.Uploaded
+	if old.TailSHA256 != "" {
+		tail = tailStart(old.Uploaded, segSize)
 	}
-	switch {
-	case s.state.Since == 0:
-		s.state.Since = segStart(segNo(start, segSize), segSize)
-	case created && s.state.Uploaded < start:
-		// WAL between what was uploaded and the new slot is gone.
-		s.state.Gap = fmt.Sprintf("WAL from %s to %s wasn't saved (the replication slot was missing); the next full backup covers it", s.state.Uploaded, start)
-		s.state.Since = segStart(segNo(start, segSize), segSize)
+	s.mu.Lock()
+	if fresh || reason != "" {
+		epoch, err := newEpochAfter(ctx, st, time.Now())
+		if err != nil {
+			s.mu.Unlock()
+			return err
+		}
+		since := segStart(segNo(start, segSize), segSize)
+		gap := old.Gap
+		if reason != "" {
+			gap = reason
+		}
+		if fresh {
+			gap = ""
+		}
+		s.state = shipState{SystemID: sys.SystemID, Epoch: epoch, Uploaded: since, Since: since,
+			Timeline: timelineOf(since, sys.Timeline, history), Gap: gap,
+			ArchivedCount: old.ArchivedCount, FailedCount: old.FailedCount,
+			LastArchivedAt: old.LastArchivedAt, LastFailedAt: old.LastFailedAt}
+		s.verified = true
+		if reason != "" {
+			s.cfg.Log.Warn("starting a new run of WAL in the bucket", "epoch", epoch, "why", reason)
+		}
+	} else {
+		s.state = old
+		s.verified = old.TailSHA256 == ""
+		s.verifyFrom, s.verifyTo, s.verifyWant, s.verifyTli = tail, old.Uploaded, old.TailSHA256, old.Timeline
+		s.verifyHash = sha256.New()
 	}
-	s.state.Uploaded = max(s.state.Uploaded, start)
-	s.uploaded = s.state.Uploaded
+	s.uploaded, s.upTli, s.floor = s.state.Uploaded, s.state.Timeline, start
 	s.segSize = segSize
 	s.saveState()
+	epoch := s.state.Epoch
 	s.mu.Unlock()
 
 	// History files first: a restore following the newest timeline looks
 	// for each one in turn.
-	var history []timelineSwitch
 	if sys.Timeline > 1 {
-		if history, err = s.uploadHistory(ctx, rc, st, sys.Timeline); err != nil {
+		if _, err := s.uploadHistory(ctx, rc, st, epoch, sys.Timeline); err != nil {
 			return err
 		}
 	}
@@ -372,14 +533,14 @@ func (s *Shipper) session(ctx context.Context) error {
 		s.notify()
 		s.mu.Unlock()
 		s.cfg.Log.Info("streaming WAL", "timeline", tli, "from", pos.String())
-		next, nextStart, err := s.stream(ctx, rc, upErr)
+		next, nextStart, err := s.stream(ctx, rc, upErr, func(ctx context.Context) error { return s.checkNotSync(ctx, conn, rc) })
 		if err != nil {
 			return err
 		}
 		// The timeline ended: what was received of its last segment goes up
 		// as a piece; the next timeline starts again at that segment.
 		s.endTimeline(nextStart)
-		if _, err := s.uploadHistory(ctx, rc, st, next); err != nil {
+		if _, err := s.uploadHistory(ctx, rc, st, epoch, next); err != nil {
 			return err
 		}
 		tli, pos = next, segStart(segNo(nextStart, segSize), segSize)
@@ -389,10 +550,56 @@ func (s *Shipper) session(ctx context.Context) error {
 	}
 }
 
-// uploadHistory puts the history files of timelines 2 to tli into the
-// bucket (those missing) and returns tli's history.
-func (s *Shipper) uploadHistory(ctx context.Context, rc *replConn, st *Store, tli uint32) ([]timelineSwitch, error) {
+// newEpochAfter names a new epoch later than every epoch in the bucket
+// (epochs sort by name; a clock set back must not make an old run look
+// newest).
+func newEpochAfter(ctx context.Context, st *Store, now time.Time) (string, error) {
 	objs, err := st.list(ctx, walDir)
+	if err != nil {
+		return "", err
+	}
+	newest := ""
+	for _, o := range objs {
+		if e, _, ok := keyEpoch(o.Key); ok && e > newest {
+			newest = e
+		}
+	}
+	e := NewEpoch(now)
+	if e > newest {
+		return e, nil
+	}
+	t, err := time.Parse("20060102-150405-000000", newest)
+	if err != nil {
+		return "", err
+	}
+	return NewEpoch(t.Add(time.Microsecond)), nil
+}
+
+// checkNotSync stops the stream when PostgreSQL treats it as a synchronous
+// standby (synchronous_standby_names): commits would wait for the bucket.
+func (s *Shipper) checkNotSync(ctx context.Context, conn *pgx.Conn, rc *replConn) error {
+	var state string
+	err := conn.QueryRow(ctx, `SELECT coalesce(sync_state, '') FROM pg_stat_replication WHERE pid = $1`, int32(rc.c.PID())).Scan(&state)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return &errConn{err}
+	}
+	switch state {
+	case "sync", "quorum", "potential":
+		var names string
+		_ = conn.QueryRow(ctx, `SELECT current_setting('synchronous_standby_names')`).Scan(&names)
+		return &errSettings{fmt.Sprintf("PostgreSQL made Rowsafe's WAL stream a synchronous standby (%s, synchronous_standby_names = %q), so commits would wait for the bucket; "+
+			"list your standbys by name in synchronous_standby_names (a reload, no restart)", state, names)}
+	}
+	return nil
+}
+
+// uploadHistory puts the history files of timelines 2 to tli into epoch
+// (those missing) and returns tli's history.
+func (s *Shipper) uploadHistory(ctx context.Context, rc *replConn, st *Store, epoch string, tli uint32) ([]timelineSwitch, error) {
+	objs, err := st.list(ctx, epochDir(epoch))
 	if err != nil {
 		return nil, err
 	}
@@ -402,7 +609,7 @@ func (s *Shipper) uploadHistory(ctx context.Context, rc *replConn, st *Store, tl
 	}
 	var current []timelineSwitch
 	for t := uint32(2); t <= tli; t++ {
-		if have[historyKey(t)] && t != tli {
+		if have[historyKey(epoch, t)] && t != tli {
 			continue
 		}
 		content, err := rc.timelineHistory(ctx, t)
@@ -418,8 +625,8 @@ func (s *Shipper) uploadHistory(ctx context.Context, rc *replConn, st *Store, tl
 				return nil, err
 			}
 		}
-		if !have[historyKey(t)] {
-			if err := st.putBytes(ctx, historyKey(t), content); err != nil {
+		if !have[historyKey(epoch, t)] {
+			if err := st.putBytes(ctx, historyKey(epoch, t), content); err != nil {
 				return nil, err
 			}
 		}
@@ -456,25 +663,34 @@ const statusEvery = 10 * time.Second
 
 // stream receives WAL until the timeline ends (next timeline and where it
 // starts) or an error.
-func (s *Shipper) stream(ctx context.Context, rc *replConn, upErr <-chan error) (uint32, LSN, error) {
+func (s *Shipper) stream(ctx context.Context, rc *replConn, upErr <-chan error, check func(context.Context) error) (uint32, LSN, error) {
 	var lastStatus time.Time
 	var lastFlushed LSN
 	sendStatus := func() error {
 		s.mu.Lock()
-		w, f := max(s.received, s.uploaded), s.uploaded
+		w, f := s.received, s.safeFlush()
 		s.mu.Unlock()
 		lastStatus, lastFlushed = time.Now(), f
 		return rc.sendStatus(w, f)
 	}
+	var lastCheck time.Time
 	for {
 		select {
 		case err := <-upErr:
 			return 0, 0, err
 		default:
 		}
+		if time.Since(lastCheck) >= statusEvery {
+			lastCheck = time.Now()
+			if err := check(ctx); err != nil {
+				return 0, 0, err
+			}
+		}
 		s.mu.Lock()
-		paused := len(s.jobs) >= s.cfg.MaxQueued
-		flushed := s.uploaded
+		// While the tail check runs, nothing is uploaded: keep reading to
+		// reach the tail.
+		paused := s.verified && len(s.jobs) >= s.cfg.MaxQueued
+		flushed := s.safeFlush()
 		s.mu.Unlock()
 		if time.Since(lastStatus) >= statusEvery || flushed != lastFlushed {
 			if err := sendStatus(); err != nil {
@@ -548,6 +764,47 @@ func (s *Shipper) stream(ctx context.Context, rc *replConn, upErr <-chan error) 
 	}
 }
 
+// safeFlush is the position reported to PostgreSQL as safe (the slot keeps
+// WAL from there on): what is in the bucket, less the tail (sent again
+// after a restart, for the tail check), never past what this connection
+// received and never behind where the slot was. Call with s.mu held.
+func (s *Shipper) safeFlush() LSN {
+	f := s.uploaded
+	if s.state.TailSHA256 != "" {
+		f = tailStart(s.uploaded, s.segSize)
+	}
+	if !s.verified {
+		f = s.verifyFrom
+	}
+	return max(min(f, s.received), s.floor)
+}
+
+// checkTail feeds received bytes [pos, pos+len(data)) to the tail check;
+// call with s.mu held.
+func (s *Shipper) checkTail(pos LSN, data []byte) error {
+	if s.verified {
+		return nil
+	}
+	end := pos + LSN(len(data))
+	if lo, hi := max(pos, s.verifyFrom), min(end, s.verifyTo); lo < hi {
+		s.verifyHash.Write(data[lo-pos : hi-pos])
+	}
+	if end < s.verifyTo {
+		return nil
+	}
+	got := hex.EncodeToString(s.verifyHash.Sum(nil))
+	if got != s.verifyWant || s.tli != s.verifyTli {
+		s.state.NewEpoch = fmt.Sprintf("PostgreSQL's WAL before %s differs from what was saved (restored from a snapshot, or another server took over); "+
+			"the next full backup starts a new restore window", s.verifyTo)
+		s.saveState()
+		return fmt.Errorf("%w: the WAL before %s on timeline %d changed", errNewEpoch, s.verifyTo, s.tli)
+	}
+	s.verified = true
+	s.notify()
+	s.poke()
+	return nil
+}
+
 // write puts received WAL into the spool.
 func (s *Shipper) write(xd xlogData) error {
 	s.mu.Lock()
@@ -572,15 +829,22 @@ func (s *Shipper) write(xd xlogData) error {
 			}
 			name := SegmentName(s.tli, n, s.segSize)
 			path := filepath.Join(s.cfg.SpoolDir, name)
-			f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_RDWR, 0o600)
+			f, err := openPrivate(path, os.O_CREATE|os.O_TRUNC|os.O_RDWR)
 			if err != nil {
 				return err
 			}
 			s.cur = &spoolSeg{name: name, tli: s.tli, n: n, path: path, f: f}
+			if s.upTli == s.tli && s.uploaded > segStart(n, s.segSize) {
+				// Its first bytes are in the bucket already: never again.
+				s.cur.uploadedOff = min(uint64(s.uploaded-segStart(n, s.segSize)), s.segSize)
+			}
 		}
 		k := min(uint64(len(data)), s.segSize-off)
 		if _, err := s.cur.f.WriteAt(data[:k], int64(off)); err != nil {
 			return fmt.Errorf("writing WAL to %s: %w", s.cur.path, err)
+		}
+		if err := s.checkTail(pos, data[:k]); err != nil {
+			return err
 		}
 		if s.pending.IsZero() {
 			s.pending = time.Now()
@@ -592,7 +856,8 @@ func (s *Shipper) write(xd xlogData) error {
 				return err
 			}
 			s.cur.f.Close()
-			s.jobs = append(s.jobs, spoolJob{name: s.cur.name, n: s.cur.n, path: s.cur.path, complete: true})
+			s.jobs = append(s.jobs, spoolJob{name: s.cur.name, tli: s.cur.tli, n: s.cur.n, path: s.cur.path, complete: true,
+				uploadedOff: s.cur.uploadedOff})
 			s.cur, s.pending = nil, time.Time{}
 			s.poke()
 		}
@@ -616,7 +881,7 @@ func (s *Shipper) endTimeline(switchAt LSN) {
 		upTo = s.cur.received
 	}
 	s.cur.f.Close()
-	s.jobs = append(s.jobs, spoolJob{name: s.cur.name, n: s.cur.n, path: s.cur.path, uploadedOff: s.cur.uploadedOff, upTo: upTo})
+	s.jobs = append(s.jobs, spoolJob{name: s.cur.name, tli: s.cur.tli, n: s.cur.n, path: s.cur.path, uploadedOff: s.cur.uploadedOff, upTo: upTo})
 	s.cur, s.pending = nil, time.Time{}
 	s.poke()
 }
@@ -672,20 +937,31 @@ func (s *Shipper) uploadFailed(err error) {
 // uploadNext does one upload; did is false when there was nothing to do.
 func (s *Shipper) uploadNext(ctx context.Context, st *Store) (did bool, err error) {
 	s.mu.Lock()
+	if !s.verified {
+		s.mu.Unlock()
+		return false, nil
+	}
+	epoch := s.state.Epoch
 	if len(s.jobs) > 0 {
 		j := s.jobs[0]
-		s.mu.Unlock()
-		if err := s.uploadJob(ctx, st, j); err != nil {
-			return false, err
-		}
-		s.mu.Lock()
-		s.jobs = s.jobs[1:]
 		end := segStart(j.n, s.segSize) + LSN(j.upTo)
 		if j.complete {
 			end = segStart(j.n+1, s.segSize)
 		}
-		s.uploadedTo(end, j.name)
+		stored := end <= s.uploaded // sent again after a restart: in the bucket already
 		s.mu.Unlock()
+		if !stored {
+			if err := s.uploadJob(ctx, st, epoch, j); err != nil {
+				return false, err
+			}
+		}
+		s.mu.Lock()
+		s.jobs = s.jobs[1:]
+		if !stored {
+			s.uploadedTo(end, j.name, j.tli, j.path)
+		}
+		s.mu.Unlock()
+		os.Remove(j.path)
 		return true, nil
 	}
 	c := s.cur
@@ -694,10 +970,10 @@ func (s *Shipper) uploadNext(ctx context.Context, st *Store) (did bool, err erro
 		s.mu.Unlock()
 		return false, nil
 	}
-	from, to, name, n, path := c.uploadedOff, c.received, c.name, c.n, c.path
+	from, to, name, n, path, tli := c.uploadedOff, c.received, c.name, c.n, c.path, c.tli
 	s.mu.Unlock()
 
-	if err := s.uploadPiece(ctx, st, path, name, from, to); err != nil {
+	if err := s.uploadPiece(ctx, st, epoch, path, name, from, to); err != nil {
 		return false, err
 	}
 	s.mu.Lock()
@@ -709,18 +985,28 @@ func (s *Shipper) uploadNext(ctx context.Context, st *Store) (did bool, err erro
 			s.pending = time.Time{}
 		}
 	}
-	s.uploadedTo(segStart(n, s.segSize)+LSN(to), name)
+	s.uploadedTo(segStart(n, s.segSize)+LSN(to), name, tli, path)
 	s.mu.Unlock()
 	return true, nil
 }
 
-// uploadedTo records progress; call with s.mu held.
-func (s *Shipper) uploadedTo(end LSN, name string) {
+// uploadedTo records progress up to end, the tail's hash read from the
+// spool file path of end's segment; call with s.mu held.
+func (s *Shipper) uploadedTo(end LSN, name string, tli uint32, path string) {
 	now := time.Now().UTC()
 	if end > s.uploaded {
-		s.uploaded = end
+		sum, err := fileSHA256(path, int64(tailStart(end, s.segSize)-segStart(segNo(end-1, s.segSize), s.segSize)),
+			int64(end-tailStart(end, s.segSize)))
+		if err != nil {
+			// Without the tail's hash the next start can't prove the
+			// WAL continues: it starts a new epoch (safe, costs a backup).
+			s.cfg.Log.Warn("reading back uploaded WAL failed", "err", err)
+			sum = "unreadable"
+		}
+		s.uploaded, s.upTli = end, tli
+		s.state.TailSHA256 = sum
 	}
-	s.state.Uploaded, s.state.Timeline = s.uploaded, s.tli
+	s.state.Uploaded, s.state.Timeline = s.uploaded, s.upTli
 	s.state.ArchivedCount++
 	s.state.LastArchivedAt = &now
 	s.lastSeg = name
@@ -731,21 +1017,32 @@ func (s *Shipper) uploadedTo(end LSN, name string) {
 	s.notify()
 }
 
-func (s *Shipper) uploadJob(ctx context.Context, st *Store, j spoolJob) error {
+// fileSHA256 hashes n bytes of path from off.
+func fileSHA256(path string, off, n int64) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if m, err := io.Copy(h, io.NewSectionReader(f, off, n)); err != nil || m != n {
+		return "", fmt.Errorf("reading %s: %d of %d bytes: %v", path, m, n, err)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func (s *Shipper) uploadJob(ctx context.Context, st *Store, epoch string, j spoolJob) error {
 	if !j.complete {
 		if j.upTo > j.uploadedOff {
-			if err := s.uploadPiece(ctx, st, j.path, j.name, j.uploadedOff, j.upTo); err != nil {
-				return err
-			}
+			return s.uploadPiece(ctx, st, epoch, j.path, j.name, j.uploadedOff, j.upTo)
 		}
-		os.Remove(j.path)
 		return nil
 	}
 	f, err := os.Open(j.path)
 	if err != nil {
 		return err
 	}
-	res, err := st.put(ctx, segmentKey(j.name), io.LimitReader(f, int64(s.segSize)))
+	res, err := st.put(ctx, segmentKey(epoch, j.name), io.LimitReader(f, int64(s.segSize)))
 	f.Close()
 	if err != nil {
 		return err
@@ -754,24 +1051,23 @@ func (s *Shipper) uploadJob(ctx context.Context, st *Store, j spoolJob) error {
 		return fmt.Errorf("WAL segment %s: %d bytes on disk, expected %d", j.name, res.Plain, s.segSize)
 	}
 	// The pieces uploaded before it completed aren't needed any more.
-	if parts, err := st.list(ctx, partPrefix(j.name)); err == nil {
+	if parts, err := st.list(ctx, partPrefix(epoch, j.name)); err == nil {
 		var keys []string
 		for _, p := range parts {
 			keys = append(keys, p.Key)
 		}
 		_ = st.remove(ctx, keys)
 	}
-	os.Remove(j.path)
 	return nil
 }
 
-func (s *Shipper) uploadPiece(ctx context.Context, st *Store, path, name string, from, to uint64) error {
+func (s *Shipper) uploadPiece(ctx context.Context, st *Store, epoch, path, name string, from, to uint64) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	res, err := st.put(ctx, partKey(name, from, to), io.NewSectionReader(f, int64(from), int64(to-from)))
+	res, err := st.put(ctx, partKey(epoch, name, from, to), io.NewSectionReader(f, int64(from), int64(to-from)))
 	if err != nil {
 		return err
 	}
@@ -791,7 +1087,7 @@ func (s *Shipper) FlushTo(ctx context.Context, lsn LSN) error {
 	s.poke()
 	for {
 		s.mu.Lock()
-		done := s.uploaded >= lsn
+		done := s.verified && s.uploaded >= lsn
 		ch := s.changed
 		why := s.lastErr
 		if s.settings != "" {
@@ -812,15 +1108,26 @@ func (s *Shipper) FlushTo(ctx context.Context, lsn LSN) error {
 	}
 }
 
-// WaitWAL returns once the WAL from from to to is in the bucket without a
-// gap (BackupOptions.WaitWAL).
-func (s *Shipper) WaitWAL(ctx context.Context, from, to LSN) error {
+// Epoch is the epoch the shipper writes ("" before its first connection).
+func (s *Shipper) Epoch() string {
+	s.loadState()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state.Epoch
+}
+
+// WaitWAL returns once the WAL from from to to is in epoch without a gap
+// (BackupOptions.WAL).
+func (s *Shipper) WaitWAL(ctx context.Context, epoch string, from, to LSN) error {
 	if err := s.FlushTo(ctx, to); err != nil {
 		return err
 	}
 	s.mu.Lock()
-	since := s.state.Since
+	since, now := s.state.Since, s.state.Epoch
 	s.mu.Unlock()
+	if now != epoch {
+		return errors.New("the WAL stream started a new run during the backup (the server's WAL changed or had a gap): take the backup again")
+	}
 	if since == 0 || since > from {
 		return fmt.Errorf("the WAL stream started at %s, after the backup did (%s): take the backup again", since, from)
 	}
@@ -865,6 +1172,8 @@ type Status struct {
 	Error     string
 	ConnError bool
 	Gap       string
+	Epoch     string
+	SystemID  string
 	Timeline  uint32
 	Received  LSN
 	Uploaded  LSN
@@ -885,7 +1194,7 @@ func (s *Shipper) Status() Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st := Status{Streaming: s.streaming, Settings: s.settings, Restart: s.restart, Error: s.lastErr, ConnError: s.connErr,
-		Gap: s.state.Gap, Timeline: s.tli, Received: s.received, Uploaded: s.uploaded, ServerEnd: s.serverEnd,
+		Gap: s.state.Gap, Epoch: s.state.Epoch, SystemID: s.state.SystemID, Timeline: s.tli, Received: s.received, Uploaded: s.uploaded, ServerEnd: s.serverEnd,
 		LastSegment: s.lastSeg, ArchivedCount: s.state.ArchivedCount, FailedCount: s.state.FailedCount,
 		LastArchivedAt: s.state.LastArchivedAt, LastFailedAt: s.state.LastFailedAt}
 	if len(s.jobs) > 0 || (s.cur != nil && s.cur.received > s.cur.uploadedOff) {
@@ -897,11 +1206,12 @@ func (s *Shipper) Status() Status {
 	return st
 }
 
-// ClearGap forgets a gap once a full backup made after it is complete.
-func (s *Shipper) ClearGap() {
+// ClearGap forgets a gap once a full backup made after it, in epoch (the
+// current one), is complete.
+func (s *Shipper) ClearGap(epoch string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.state.Gap != "" {
+	if s.state.Gap != "" && s.state.Epoch == epoch {
 		s.state.Gap = ""
 		s.saveState()
 	}
