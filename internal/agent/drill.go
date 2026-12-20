@@ -157,6 +157,14 @@ func drillAuth(osUser, pgUser string) (hba, ident string) {
 	return "local all all peer map=rowsafe\n", fmt.Sprintf("rowsafe %s %s\n", osUser, pgUser)
 }
 
+// windowsScratchAuth is the scratch cluster's pg_hba.conf on Windows,
+// where PostgreSQL has no peer authentication: the agent's role signs in
+// with its password (restored with the data, the same as production's;
+// the agent has it in PGPASSWORD), over the private socket in a folder
+// only SYSTEM, Administrators and the agent's service can open. md5 also
+// accepts a SCRAM-stored password.
+const windowsScratchAuth = "local all all md5\n"
+
 func currentUser() string {
 	if u, err := user.Current(); err == nil {
 		return u.Username
@@ -408,6 +416,9 @@ func (a *Agent) drillRestore(ctx context.Context, src drillSource, id string, re
 // pinned at the end of postgresql.auto.conf (see drillSettings).
 func (a *Agent) writeScratchConf(dataDir string, spec scratchSpec) error {
 	hba, ident := drillAuth(currentUser(), a.cfg.PGUser)
+	if !fullPlatform() {
+		hba, ident = windowsScratchAuth, ""
+	}
 	conf := drillConf(spec)
 	if spec.Name == "copy" {
 		conf = "# Rowsafe Rewind copy. Deleted when it expires or is deleted from the dashboard.\n" +

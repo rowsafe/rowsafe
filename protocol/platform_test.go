@@ -35,14 +35,15 @@ func TestPlatformFeaturesLinux(t *testing.T) {
 
 func TestPlatformFeaturesWindows(t *testing.T) {
 	for _, p := range []string{"windows/amd64", "windows/arm64"} {
-		want := EngineFeatures{Monitoring: true, Fixes: true, DBAdmin: true}
+		want := EngineFeatures{Backups: true, PointInTime: true, Proof: true, RewindCopy: true, Marks: true,
+			Monitoring: true, Fixes: true, DBAdmin: true, Security: true, IndexAdvice: true, Recommendations: true, Logs: true}
 		if got := PlatformFeatures(p); got != want {
 			t.Errorf("%s: %+v", p, got)
 		}
 		if got := EffectiveFeatures("", p); got != want {
 			t.Errorf("PostgreSQL on %s: %+v", p, got)
 		}
-		for _, f := range []string{FeatureBackups, FeaturePointInTime, FeatureProof, FeatureMarks, FeatureRestart, FeatureRewindCopy, FeatureStandby, FeatureUpdates, FeaturePooling} {
+		for _, f := range []string{FeatureRewindInPlace, FeatureRewindRows, FeatureRestart, FeatureStandby, FeatureUpdates, FeaturePooling, FeatureFiles} {
 			if PlatformHas("", p, f) {
 				t.Errorf("%s has %s", p, f)
 			}
@@ -50,7 +51,7 @@ func TestPlatformFeaturesWindows(t *testing.T) {
 				t.Errorf("reason for %s: %q", f, r)
 			}
 		}
-		for _, f := range []string{FeatureMonitoring, FeatureFixes, FeatureDBAdmin} {
+		for _, f := range []string{FeatureBackups, FeaturePointInTime, FeatureProof, FeatureRewindCopy, FeatureMarks, FeatureMonitoring, FeatureFixes, FeatureDBAdmin} {
 			if !PlatformHas("", p, f) || PlatformUnavailable(p, f) != "" {
 				t.Errorf("%s lacks %s", p, f)
 			}

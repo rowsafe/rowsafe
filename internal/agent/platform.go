@@ -1,22 +1,20 @@
 package agent
 
 import (
-	"context"
 	"errors"
-	"fmt"
 
-	"github.com/rowsafe/rowsafe/internal/pginspect"
 	"github.com/rowsafe/rowsafe/protocol"
 	"github.com/rowsafe/rowsafe/release"
 )
 
 // Windows (preview): the agent runs as a Windows service, signs in to
-// PostgreSQL over 127.0.0.1 as its own role, and does Pulse (monitoring,
-// health findings, alerts, slow queries), the Apply fix actions that are
-// plain SQL, and Databases & users (protocol.PlatformFeatures). Everything
-// that needs pgBackRest, systemd, sudo, Unix sockets, Docker or root's
-// helpers is refused with a plain reason, and the heartbeat doesn't offer
-// it (heartbeatLoop, Run).
+// PostgreSQL over 127.0.0.1 as its own role, and backs up with Rowsafe's
+// own PostgreSQL backup method (pgstream.go; pgBackRest has no Windows
+// build): backups, restore to any second, Marks, Proof and Restore a copy,
+// plus Pulse, the Apply fix actions that are plain SQL, and Databases &
+// users (protocol.PlatformFeatures). Everything that needs systemd, sudo,
+// Docker, root's helpers or pgBackRest is refused with a plain reason, and
+// the heartbeat doesn't offer it (heartbeatLoop, Run).
 
 // agentPlatform is release.Platform() (tests replace it).
 var agentPlatform = release.Platform()
@@ -25,17 +23,27 @@ var agentPlatform = release.Platform()
 // macOS), as opposed to the Windows preview.
 func fullPlatform() bool { return !protocol.IsWindows(agentPlatform) }
 
-// windowsTasks are the PostgreSQL tasks the agent runs on Windows.
+// windowsTasks are the PostgreSQL tasks the agent runs on Windows (the
+// stream method refuses what it can't do on top: streamRefusal).
 var windowsTasks = map[string]bool{
-	protocol.TaskInspect:     true, // read-only
-	protocol.TaskAdopt:       true, // the plan only (adoptWindows)
-	protocol.TaskCheck:       true, // connects and reports; backups aren't on (checkWindows)
-	protocol.TaskMaintenance: true, // Apply fix: plain SQL (internal/maintenance)
-	protocol.TaskDBAdmin:     true, // Databases & users: plain SQL (dbadmin.go)
+	protocol.TaskInspect:          true,
+	protocol.TaskAdopt:            true,
+	protocol.TaskCheck:            true,
+	protocol.TaskBackup:           true,
+	protocol.TaskDrill:            true, // Proof
+	protocol.TaskRestorePoint:     true, // Marks
+	protocol.TaskRewindCopy:       true, // Restore a copy
+	protocol.TaskRewindDrop:       true,
+	protocol.TaskRewindCompare:    true,
+	protocol.TaskRewindCleanup:    true,
+	protocol.TaskMaintenance:      true, // Apply fix: plain SQL (internal/maintenance)
+	protocol.TaskSecurityScan:     true,
+	protocol.TaskDBAdmin:          true, // Databases & users: plain SQL (dbadmin.go)
+	protocol.TaskBackupPassphrase: true,
 }
 
 // errNotOnWindows is the reason for everything else.
-var errNotOnWindows = errors.New(protocol.PlatformUnavailable(protocol.PlatformWindows, ""))
+var errNotOnWindows = errors.New(protocol.WindowsUnavailable)
 
 // platformRefusal refuses a task this platform can't run (nil: run it).
 func platformRefusal(task *protocol.Task) error {
@@ -46,38 +54,6 @@ func platformRefusal(task *protocol.Task) error {
 		return nil
 	}
 	return errNotOnWindows
-}
-
-// windowsNote is what the plan and the check say about backups on Windows.
-const windowsNote = "Backups, restore tests and Rewind aren't available on Windows servers yet: " +
-	"Rowsafe monitors this database, proposes fixes and manages its databases and users."
-
-// adoptWindows is the adopt task on Windows: the plan changes nothing
-// (there is no backup to turn on yet), and applying it is refused.
-func (a *Agent) adoptWindows(ctx context.Context, db protocol.DatabaseSpec, p protocol.AdoptParams, tl *taskLog) (*protocol.AdoptResult, error) {
-	in, err := pginspect.Inspect(ctx, a.target(db))
-	if err != nil {
-		return nil, err
-	}
-	tl.Printf("found PostgreSQL %s, data directory %s, %d databases, %s",
-		in.ServerVersion, in.DataDirectory, len(in.Databases), humanBytes(in.TotalSizeBytes))
-	res := &protocol.AdoptResult{Inspect: in, Warnings: []string{windowsNote}}
-	if p.Apply {
-		return res, fmt.Errorf("turning on backups: %w", errNotOnWindows)
-	}
-	tl.Printf("plan only: Windows preview, nothing to change")
-	return res, nil
-}
-
-// checkWindows is the check task on Windows: PostgreSQL answers, but no
-// backups run, so the database isn't reported as protected.
-func (a *Agent) checkWindows(ctx context.Context, db protocol.DatabaseSpec, tl *taskLog) (*protocol.CheckResult, error) {
-	in, err := pginspect.Inspect(ctx, a.target(db))
-	if err != nil {
-		return nil, err
-	}
-	tl.Printf("connected to PostgreSQL %s on port %d", in.ServerVersion, db.Port)
-	return &protocol.CheckResult{Inspect: in}, fmt.Errorf("checking backups: %w", errNotOnWindows)
 }
 
 // agentStatusCommand is how a person checks the agent runs.

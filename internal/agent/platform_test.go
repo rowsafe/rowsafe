@@ -27,7 +27,8 @@ func TestPlatformRefusal(t *testing.T) {
 		t.Fatalf("Linux refused a backup: %v", err)
 	}
 	onWindows(t)
-	for _, typ := range []string{protocol.TaskInspect, protocol.TaskAdopt, protocol.TaskCheck, protocol.TaskMaintenance, protocol.TaskDBAdmin} {
+	for _, typ := range []string{protocol.TaskInspect, protocol.TaskAdopt, protocol.TaskCheck, protocol.TaskBackup, protocol.TaskDrill,
+		protocol.TaskRestorePoint, protocol.TaskRewindCopy, protocol.TaskMaintenance, protocol.TaskDBAdmin} {
 		if err := platformRefusal(&protocol.Task{Type: typ, Database: pg}); err != nil {
 			t.Errorf("%s refused on Windows: %v", typ, err)
 		}
@@ -38,8 +39,7 @@ func TestPlatformRefusal(t *testing.T) {
 			t.Errorf("%s without a database accepted on Windows", typ)
 		}
 	}
-	for _, typ := range []string{protocol.TaskBackup, protocol.TaskDrill, protocol.TaskRestorePoint, protocol.TaskRestart,
-		protocol.TaskRewindCopy, protocol.TaskRewindInPlace, protocol.TaskPGUpdate, protocol.TaskUpgrade, protocol.TaskPooling,
+	for _, typ := range []string{protocol.TaskRestart, protocol.TaskRewindRows, protocol.TaskRewindInPlace, protocol.TaskPGUpdate, protocol.TaskUpgrade, protocol.TaskPooling,
 		protocol.TaskSettings, protocol.TaskSecurityFix, protocol.TaskPermissions, protocol.TaskAgentContainerUpdate,
 		protocol.TaskServerFirewall, protocol.TaskAutoSecurityUpdates, protocol.TaskFilesBackup, protocol.TaskStandbyCreate} {
 		err := platformRefusal(&protocol.Task{Type: typ, Database: pg})
@@ -56,7 +56,7 @@ func TestPlatformRefusal(t *testing.T) {
 func TestRunTaskRefusesOnWindows(t *testing.T) {
 	onWindows(t)
 	a := &Agent{}
-	_, err := a.runTask(context.Background(), &protocol.Task{Type: protocol.TaskBackup, Database: &protocol.DatabaseSpec{ID: "db", Port: 5432}}, &taskLog{})
+	_, err := a.runTask(context.Background(), &protocol.Task{Type: protocol.TaskRestart, Database: &protocol.DatabaseSpec{ID: "db", Port: 5432}}, &taskLog{})
 	if !errors.Is(err, errNotOnWindows) {
 		t.Fatalf("got %v", err)
 	}

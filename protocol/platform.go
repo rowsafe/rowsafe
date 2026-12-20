@@ -23,13 +23,22 @@ func PlatformOS(platform string) string {
 // IsWindows reports whether the agent's platform is Windows.
 func IsWindows(platform string) bool { return PlatformOS(platform) == PlatformWindows }
 
-// windowsFeatures is what the agent does on Windows today (Preview 1):
-// Pulse (monitoring, health findings, alerts, slow queries), the Apply fix
-// actions that are plain SQL, and Databases & users. Everything that needs
-// pgBackRest, systemd, sudo, Unix sockets, Docker or the root helpers
-// (backups, Proof, Rewind, Marks, restarts, standbys, pooling, updates,
-// upgrades, settings files...) is off until it works there end to end.
-var windowsFeatures = EngineFeatures{Monitoring: true, Fixes: true, DBAdmin: true}
+// windowsFeatures is what the agent does on Windows today (preview, free
+// and without an account first): backups with Rowsafe's own PostgreSQL
+// backup method (internal/pgstream: full backups over the replication
+// protocol, WAL streamed from a slot; pgBackRest has no Windows build),
+// restore to any second, Marks, Proof and Restore a copy; Pulse
+// (monitoring, health findings, alerts, slow queries, index advice,
+// recommendations, logs, security checks), the Apply fix actions that are
+// plain SQL, and Databases & users. Off until they work there end to end:
+// Rewind in place and bring back rows, restarts, standbys, pooling, file
+// backups, self-updates from the dashboard, upgrades, settings files, safe
+// copies, forks, the second copy.
+var windowsFeatures = EngineFeatures{
+	Backups: true, PointInTime: true, Proof: true, RewindCopy: true, Marks: true,
+	Monitoring: true, Fixes: true, DBAdmin: true,
+	Security: true, IndexAdvice: true, Recommendations: true, Logs: true,
+}
 
 // allFeatures has every feature on: the mask of a platform that limits
 // nothing.
@@ -85,5 +94,9 @@ func PlatformUnavailable(platform, feature string) string {
 	if PlatformFeatures(platform).Has(feature) {
 		return ""
 	}
-	return "this isn't available on Windows servers yet (Rowsafe on Windows is a preview: monitoring, health fixes and Databases & users work today)"
+	return WindowsUnavailable
 }
+
+// WindowsUnavailable is the reason for anything windowsFeatures lacks.
+const WindowsUnavailable = "this isn't available on Windows servers yet (Rowsafe on Windows is a preview: " +
+	"backups, restore to any second, Marks, Proof, restored copies, monitoring, health fixes and Databases & users work today)"

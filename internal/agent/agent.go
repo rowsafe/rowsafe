@@ -264,18 +264,18 @@ func (a *Agent) Run(ctx context.Context) error {
 	if err := a.ensureEnrolled(ctx); err != nil {
 		return err
 	}
-	full := fullPlatform() // false: the Windows preview runs Pulse only (platform.go)
+	full := fullPlatform() // false: the Windows preview (platform.go)
+	// Rowsafe Storage: credentials before any work that needs the repository.
+	a.startStorage(ctx)
+	// Recover from a previous process that died mid-task: remove its
+	// scratch clusters and close the task it was running, so the control
+	// plane doesn't wait for a lease to expire before scheduling again.
+	a.cleanupStaleDrills()
+	// Copies and kept data outlive tasks: start copies again (the agent's
+	// restart stopped them), roll back a rewind in place that was
+	// interrupted, and delete what expired, even with no control plane.
+	a.recoverRewinds(ctx)
 	if full {
-		// Rowsafe Storage: credentials before any work that needs the repository.
-		a.startStorage(ctx)
-		// Recover from a previous process that died mid-task: remove its
-		// scratch clusters and close the task it was running, so the control
-		// plane doesn't wait for a lease to expire before scheduling again.
-		a.cleanupStaleDrills()
-		// Copies and kept data outlive tasks: start copies again (the agent's
-		// restart stopped them), roll back a rewind in place that was
-		// interrupted, and delete what expired, even with no control plane.
-		a.recoverRewinds(ctx)
 		a.recoverCopies(ctx) // Guard copies: same, see copies_state.go
 	}
 	a.reportInterrupted(ctx)
@@ -299,12 +299,12 @@ func (a *Agent) Run(ctx context.Context) error {
 	go a.machineLoop(ctx, cancelRun)
 	go a.heartbeatLoop(ctx)
 	go a.fastLane(ctx)
+	go a.rewindHousekeeping(ctx)
+	// Rowsafe Storage credentials (storage.go): for this server's own
+	// backups, or a standby's of a primary on Rowsafe Storage.
+	go a.managedStorageLoop(ctx)
 	if full {
-		go a.rewindHousekeeping(ctx)
-		go a.filesLoop(ctx) // files.go: folder snapshots and the files lane
-		// Rowsafe Storage credentials (storage.go): for this server's own
-		// backups, or a standby's of a primary on Rowsafe Storage.
-		go a.managedStorageLoop(ctx)
+		go a.filesLoop(ctx)   // files.go: folder snapshots and the files lane
 		go a.standbyLoop(ctx) // fences, primaries seen from standbys (standby.go)
 		go a.standbyLane(ctx)
 		go a.forkLoop(ctx) // fork.go: rolls back an interrupted fork restore, deletes expired kept data
@@ -502,12 +502,14 @@ func (a *Agent) heartbeatLoop(ctx context.Context) {
 		req := protocol.HeartbeatRequest{Hostname: hostname, AgentVersion: Version, Platform: release.Platform(), Mode: a.cfg.Mode}
 		req.Machine = a.currentMachine() // machine.go
 		req.Update = a.updateReport()    // container_update.go
-		// The Windows preview (platform.go) offers no more than Pulse,
-		// fixes and Databases & users: none of the rest is reported.
+		// The Windows preview (platform.go) reports backups, copies and
+		// Pulse; none of the rest.
 		full := fullPlatform()
 		req.Features = []string{protocol.FeatureDBAdminVerifier} // dbadmin.go: a new owner from the requester's verifier
+		timed("archiving", func() { req.Archivers = a.archiverStats(ctx) })
+		timed("rewinds", func() { req.Rewinds = append(a.rewindState().states(), a.engineRewindStates()...) })
+		timed("managed storage", func() { req.ManagedStorage = a.storageStatus() }) // Rowsafe Storage or own bucket (storage.go)
 		if full {
-			timed("archiving", func() { req.Archivers = a.archiverStats(ctx) })
 			req.Features = append(req.Features,
 				protocol.FeatureQuickSnapshots, // snapshots every few minutes for OpenSearch, Qdrant and Meilisearch (protocol/snapshots.go)
 				protocol.FeatureForkOwnRepo,    // fork_restore.go: a lost source's backups read with this server's own storage
@@ -525,14 +527,12 @@ func (a *Agent) heartbeatLoop(ctx context.Context) {
 		if full {
 			timed("restart", func() { req.RestartPorts, req.RestartActions = a.restartPorts(), a.helperActions() })
 			timed("permissions", func() { req.PermissionsHeartbeat = a.permissionsHeartbeat() }) // permissions.go, before Software (a changed allow list refreshes it)
-			timed("rewinds", func() { req.Rewinds = append(a.rewindState().states(), a.engineRewindStates()...) })
 			timed("storage", func() { req.Storage, req.SecondCopies = a.storageReports(), a.secondCopyStatuses() })
 			timed("software", func() { req.Software = a.softwareForHeartbeat() })
 			timed("docker", func() { req.DockerControl = a.dockerControlReport(ctx) })
 			timed("copies", func() { req.Copies = a.copiesReport() })
 			timed("standby", func() { req.StandbyHeartbeat = a.standbyHeartbeat(ctx) })
 			timed("fork", func() { req.ForkHeartbeat = a.forkHeartbeat() })                 // fork.go
-			timed("managed storage", func() { req.ManagedStorage = a.storageStatus() })     // Rowsafe Storage or own bucket (storage.go)
 			timed("pooler", func() { req.Pooler = a.poolerStatus(ctx) })                    // pooling.go
 			timed("pooler databases", func() { req.PoolerDatabases = a.poolerDatabases() }) // for Standby's pooler_retarget (pooling.go)
 		}
@@ -585,8 +585,8 @@ func (a *Agent) heartbeatLoop(ctx context.Context) {
 			}
 			a.updater.OnHeartbeat(resp.Update)
 			a.ctrUpd.heartbeatOK() // container_update.go
+			a.rewindState().setExpiries(resp.RewindExpires, time.Now())
 			if full {
-				a.rewindState().setExpiries(resp.RewindExpires, time.Now())
 				a.setEngineRewindExpiries(resp.RewindExpires)
 				a.onCopiesUpdate(ctx, resp.Copies)
 				a.applyStandbyInstructions(resp.StandbyInstructions)
