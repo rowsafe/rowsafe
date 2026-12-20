@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -45,7 +46,8 @@ func TestNamedSecrets(t *testing.T) {
 		t.Fatalf("%q %v", got, err)
 	}
 	fi, err := os.Stat(filepath.Join(Dir(dir), PGPassword))
-	if err != nil || fi.Mode().Perm()&0o077 != 0 {
+	// Windows has no mode bits (its access list is checked on a real server).
+	if err != nil || (runtime.GOOS != "windows" && fi.Mode().Perm()&0o077 != 0) {
 		t.Fatalf("mode %v %v", fi.Mode(), err)
 	}
 	if err := Set(dir, "../../etc/passwd", []byte("x")); err == nil {

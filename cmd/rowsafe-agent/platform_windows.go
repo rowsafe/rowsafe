@@ -285,7 +285,7 @@ func serviceInstall() error {
 	defer m.Disconnect()
 	conf := mgr.Config{
 		DisplayName:      "Rowsafe agent",
-		Description:      "Rowsafe watches this server's PostgreSQL: monitoring, health fixes, databases and users (https://rowsafe.sh).",
+		Description:      "Rowsafe protects this server's PostgreSQL: continuous backups, restore tests, monitoring and health fixes (https://rowsafe.sh).",
 		StartType:        mgr.StartAutomatic,
 		DelayedAutoStart: true,
 		ErrorControl:     mgr.ErrorNormal,

@@ -109,6 +109,79 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
       - name: npm wrapper (fake release)
         run: node --test integrations/npm/test/wrapper.test.js
+  windows-agent:
+    name: agent on Windows (preview)
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: Start the runner's PostgreSQL
+        shell: pwsh
+        run: |
+          Set-Service -InputObject (Get-Service -Name postgresql*) -Status running -StartupType manual
+          & "$env:PGBIN\pg_isready" -h localhost -t 60
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Unit tests (role and pg_hba against the runner's PostgreSQL)
+        shell: bash
+        run: |
+          export ROWSAFE_TEST_DATABASE_URL="postgres://postgres:${PGPASSWORD}@127.0.0.1:5432/postgres?sslmode=disable"
+          go test ./internal/winpg/... ./internal/secretstore/... ./internal/sysx/... ./cmd/rowsafe-agent/... ./cmd/rowsafe-release/...
+      - name: Build rowsafe-agent.exe and find PostgreSQL in the registry
+        shell: pwsh
+        run: |
+          go build -o rowsafe-agent.exe ./cmd/rowsafe-agent
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          ./rowsafe-agent.exe version
+          $found = ./rowsafe-agent.exe postgres find
+          $found
+          if (-not ($found | Where-Object { $_ -match '^5432\t' })) { Write-Error 'the registry search missed the runner''s PostgreSQL'; exit 1 }
+      - name: The installers parse (Windows PowerShell 5.1 and PowerShell 7)
+        shell: pwsh
+        run: |
+          $check = {
+            foreach ($f in 'scripts/install.ps1', 'scripts/cli.ps1') {
+              $errs = $null
+              [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f), [ref]$null, [ref]$errs)
+              if ($errs) { $errs | ForEach-Object { Write-Host "$f $($_.Extent.StartLineNumber): $($_.Message)" }; exit 1 }
+            }
+          }
+          & $check
+          powershell.exe -NoProfile -Command $check.ToString()
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: install.ps1 checks release signatures (Windows PowerShell 5.1)
+        shell: pwsh
+        run: |
+          go build -o rowsafe-release.exe ./cmd/rowsafe-release
+          $keys = ./rowsafe-release.exe keygen
+          $pub = ($keys | Select-String '^public: (.+)$').Matches[0].Groups[1].Value
+          $env:ROWSAFE_RELEASE_PRIVATE_KEY = ($keys | Select-String '^private: (.+)$').Matches[0].Groups[1].Value
+          New-Item -ItemType Directory dist | Out-Null
+          foreach ($n in 'rowsafe-agent-linux-amd64', 'rowsafe-agent-linux-arm64', 'rowsafe-agent-windows-amd64.exe', 'rowsafe-windows-amd64.exe') { Set-Content "dist/$n" $n }
+          ./rowsafe-release.exe manifest --version 0.0.1 --base-url https://releases.example.com/agent --dist dist | Set-Content -NoNewline -Encoding utf8NoBOM dist/manifest.json
+          ./rowsafe-release.exe sign dist/manifest.json
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Remove-Item Env:ROWSAFE_RELEASE_PRIVATE_KEY
+          $test = @"
+          `$env:ROWSAFE_INSTALLER_TEST = '1'
+          . ./scripts/install.ps1
+          `$ReleasePublicKey = '$pub'
+          `$m = [IO.File]::ReadAllBytes('dist/manifest.json')
+          `$sig = [IO.File]::ReadAllText('dist/manifest.json.sig')
+          Test-ReleaseSignature `$m `$sig
+          `$m[10] = `$m[10] -bxor 1
+          try { Test-ReleaseSignature `$m `$sig; Write-Host 'a tampered manifest passed'; exit 1 } catch { Write-Host "tampered: `$(`$_.Exception.Message)" }
+          `$cli = (Get-Content -Raw dist/manifest.json | ConvertFrom-Json).artifacts.'cli/windows/amd64'.url
+          if (`$cli -notmatch 'rowsafe-windows-amd64\.exe$') { Write-Host 'no CLI in the manifest'; exit 1 }
+          Write-Host 'signature checks pass'
+          "@
+          powershell.exe -NoProfile -Command $test
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          pwsh -NoProfile -Command $test
+          if ($LASTEXITCODE -ne 0) { exit 1 }
   reproducible:
     name: reproducible build
     runs-on: ubuntu-24.04

@@ -30,8 +30,9 @@ Usage:
   rowsafe-release keygen
       print a new Ed25519 key pair; store the private key in your secret store
   rowsafe-release manifest --version V --base-url URL --dist DIR
-      describe DIR/rowsafe-agent-linux-{amd64,arm64}, DIR/rowsafe-agent-windows-{amd64,arm64}.exe
-      and the rendered DIR/install.sh (when there) as a release manifest on stdout;
+      describe DIR/rowsafe-agent-linux-{amd64,arm64}, DIR/rowsafe-agent-windows-{amd64,arm64}.exe,
+      DIR/rowsafe-windows-{amd64,arm64}.exe (the CLI, as cli/windows/<arch>) and the
+      rendered DIR/install.sh (when there) as a release manifest on stdout;
       artifacts are expected at URL/V/<file name>
   rowsafe-release sign [--key-env ROWSAFE_RELEASE_PRIVATE_KEY] MANIFEST
       write MANIFEST.sig; the private key is read from the named environment variable
