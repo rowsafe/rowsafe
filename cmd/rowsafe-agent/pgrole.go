@@ -143,7 +143,7 @@ func postgresFind() int {
 func plainPGError(err error, user string, port int) string {
 	var pe *pgconn.PgError
 	if errors.As(err, &pe) && (pe.Code == "28P01" || pe.Code == "28000") {
-		return fmt.Sprintf("PostgreSQL refused the password of %s (or doesn't let %s in from 127.0.0.1). Try again", user, user)
+		return fmt.Sprintf("PostgreSQL refused the password of %s (or doesn't let %s in from 127.0.0.1). Try again. (PostgreSQL said: %s)", user, user, pe.Message)
 	}
 	if strings.Contains(err.Error(), "connect") || strings.Contains(err.Error(), "refused") {
 		return fmt.Sprintf("can't reach PostgreSQL on 127.0.0.1:%d (is it running?): %v", port, err)

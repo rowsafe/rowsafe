@@ -201,14 +201,19 @@ function Agent-Show([string[]]$Arguments) {
 # secret: never on its command line), printing its output; returns its
 # exit code.
 function Agent-Stdin([string]$Value, [string[]]$Arguments) {
-    $prev = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try {
-        $Value | & $AgentExe @Arguments 2>&1 | ForEach-Object { Note "$_" }
-    } finally {
-        $ErrorActionPreference = $prev
-    }
-    return $LASTEXITCODE
+    # A process of its own with only standard input redirected: its output
+    # goes straight to this console (or log), and the value is written
+    # exactly, then the input is closed.
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $AgentExe
+    $psi.Arguments = ($Arguments | ForEach-Object { Quote-Arg $_ }) -join ' '
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardInput = $true
+    $p = [System.Diagnostics.Process]::Start($psi)
+    $p.StandardInput.Write($Value + "`n")
+    $p.StandardInput.Close()
+    $p.WaitForExit()
+    return $p.ExitCode
 }
 
 # Take-Secret returns an environment variable's value and removes it from
