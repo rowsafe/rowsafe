@@ -273,3 +273,10 @@ func localServerSock(t *testing.T) (*client.Client, string) {
 	c, _, sock := localServerAt(t)
 	return c, sock
 }
+
+func TestOpenTaskRE(t *testing.T) {
+	m := openTaskRE.FindStringSubmatch("A drill task is already queued or running for ci (task_046239kocwul)")
+	if m == nil || m[1] != "task_046239kocwul" {
+		t.Errorf("%q", m)
+	}
+}
