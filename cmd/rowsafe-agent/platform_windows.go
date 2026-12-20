@@ -278,7 +278,9 @@ func agentDirs(cfg agent.Config) []string {
 	// Not the install folder (%ProgramFiles%\Rowsafe): it keeps Program
 	// Files' own access list, so everyone can run rowsafe.exe and only
 	// administrators change it.
-	return []string{filepath.Dir(cfg.ConfigDir), cfg.StateDir, cfg.ConfigDir, cfg.LogDir, cfg.DrillDir}
+	// %ProgramData%\Rowsafe first: what is created in it later (restored
+	// copies, spools) inherits its access list.
+	return []string{programData(), cfg.StateDir, filepath.Dir(cfg.ConfigDir), cfg.ConfigDir, cfg.LogDir, cfg.DrillDir}
 }
 
 func serviceInstall() error {

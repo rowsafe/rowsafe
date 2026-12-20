@@ -177,7 +177,15 @@ Check ([IO.File]::ReadAllText($hba) -match '(?m)^host\s+replication\s+rowsafe\s+
 # ---------------------------------------------------------------- the pipe
 
 Step 'rowsafe over the named pipe'
-Must ((Run $Cli @('status', $Name)) -eq 0) "rowsafe status $Name (elevated)"
+# Protected once the agent's next heartbeat reports the WAL stream (every
+# minute or so): give it three.
+$deadline = (Get-Date).AddMinutes(3)
+do {
+    $code = Run $Cli @('status', $Name)
+    if ($code -eq 0 -or (Get-Date) -gt $deadline) { break }
+    Start-Sleep -Seconds 15
+} while ($true)
+Must ($code -eq 0) "rowsafe status $Name (elevated): protected"
 
 Step 'A non-administrator cannot use the pipe'
 $user = 'rowsafe-ci-user'
