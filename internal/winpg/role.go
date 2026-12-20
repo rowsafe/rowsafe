@@ -26,12 +26,23 @@ import (
 // The agent's own PostgreSQL role on Windows, set up by the installer as
 // the PostgreSQL superuser (whose password the person types on this
 // server; it is used for these steps only, never stored or sent): a LOGIN
-// role with SUPERUSER (Apply fix, Databases & users and restore points
-// need it, as the postgres role does for the agent on Linux) and
-// REPLICATION (Rowsafe's own backups stream WAL over a replication
-// connection), with a random password the agent keeps in its secret
-// store. pg_hba.conf gets two lines for it from 127.0.0.1 when no rule
-// lets it in yet.
+// role with SUPERUSER and REPLICATION, with a random password the agent
+// keeps in its secret store. pg_hba.conf gets two lines for it from
+// 127.0.0.1 when no rule lets it in yet.
+//
+// Why superuser: it is what the agent has on Linux (it signs in as the
+// postgres role over the socket), and what the features Windows offers
+// need on every supported version (13-18). REPLICATION alone covers the
+// WAL stream and base backups, but turning backups on (ALTER SYSTEM and a
+// reload; GRANT ALTER SYSTEM ON PARAMETER exists only from 15), Marks
+// (pg_create_restore_point), Apply fix (VACUUM and dropping indexes in
+// tables other roles own: pg_maintain exists only from 17; ending
+// sessions of superusers), Databases & users (roles and owners in every
+// database), the security checks (pg_hba_file_rules) and Proof's checks
+// inside the restored copy all need it or a per-version patchwork of
+// grants that would still leave features broken. The password never
+// leaves this server and is only usable from it when the installer's
+// 127.0.0.1 lines are what lets it in.
 
 // RoleName is the agent's role.
 const RoleName = "rowsafe"
