@@ -26,8 +26,13 @@ proprietary (api.rowsafe.sh, app.rowsafe.sh).
   `alerts rules set`, `logs`, `log-destinations`, `cloud maintenance`, ...): new changes use
   `confirm.go` (`--yes`; refused without a terminal) and offer `--json`.
   The CLI also builds for Windows (amd64, arm64; `make dist`, CI job "CLI on Windows"): Unix-only
-  code its packages need has a `_windows.go` counterpart (`collect/disk_windows.go`), and
-  `internal/agent`, the agent, stays Linux/macOS-only: the CLI's fixes run `internal/maintenance`
+  code its packages need has a `_windows.go` counterpart (`collect/disk_windows.go`, `internal/sysx`).
+  The agent runs on Windows as a preview (PostgreSQL, the stream backup method, bucket only, no
+  account by default): `protocol.PlatformFeatures` gates features per platform, `internal/agent/platform.go`
+  refuses the rest, `internal/winpg` finds PostgreSQL in the registry and sets up the role,
+  `internal/secretstore` keeps secrets with DPAPI, localcp listens on the named pipe
+  `\\.\pipe\rowsafe` (`protocol.LocalPipeSDDL`), `scripts/install.ps1` installs it (CI job
+  "agent on Windows (preview)"). The CLI's fixes run `internal/maintenance`
   (Pulse fixes and settings changes, plain SQL; the agent's maintenance and settings tasks run it
   too) and `rowsafe explain` reads indexes with `internal/indexadvisor`. MySQL/MariaDB without an
   account and running a migration on a copy (`local/*_windows.go`) still need macOS or Linux.
