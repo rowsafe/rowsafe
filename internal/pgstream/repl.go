@@ -11,6 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
+
+	"github.com/rowsafe/rowsafe/protocol"
 )
 
 // PostgreSQL's streaming replication protocol, the few commands Rowsafe
@@ -34,9 +36,9 @@ func connectReplication(ctx context.Context, cfg *pgconn.Config) (*replConn, err
 		params[k] = v
 	}
 	params["replication"] = "true"
-	if params["application_name"] == "" {
-		params["application_name"] = "rowsafe-agent"
-	}
+	// A name of its own, so synchronous_standby_names can be checked
+	// against it (syncStandbyProblem).
+	params["application_name"] = WALSenderName
 	c.RuntimeParams = params
 	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -129,7 +131,7 @@ func (r *replConn) timelineHistory(ctx context.Context, tli uint32) ([]byte, err
 var slotRE = regexp.MustCompile(`^[a-z0-9_]{1,63}$`)
 
 // DefaultSlot is the replication slot Rowsafe streams WAL through.
-const DefaultSlot = "rowsafe"
+const DefaultSlot = protocol.PGStreamSlot
 
 // createSlot creates a physical slot that holds WAL from now on.
 func (r *replConn) createSlot(ctx context.Context, slot string) error {

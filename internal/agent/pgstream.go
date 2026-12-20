@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -178,6 +179,22 @@ func (a *Agent) shipperFor(db protocol.DatabaseSpec) (*pgstream.Shipper, error) 
 		s.seen, s.db = time.Now(), db
 		return s.sh, nil
 	}
+	// One PostgreSQL server, one stream: two entries would take turns on
+	// the same replication slot, each seeing the other's progress as a gap.
+	key, newID := streamClusterKey(db), ""
+	if len(m) > 0 {
+		newID = a.streamSystemID(db)
+	}
+	for _, o := range m {
+		if o.db.ID != db.ID && streamClusterKey(o.db) == key {
+			return nil, fmt.Errorf("%s is the same PostgreSQL server as %s, which Rowsafe already backs up: remove one of the two entries",
+				cmp.Or(db.Name, db.ID), cmp.Or(o.db.Name, o.db.ID))
+		}
+		if id := o.sh.Status().SystemID; id != "" && id == newID {
+			return nil, fmt.Errorf("%s is the same PostgreSQL server (system identifier %s) as %s, which Rowsafe already backs up: remove one of the two entries",
+				cmp.Or(db.Name, db.ID), id, cmp.Or(o.db.Name, o.db.ID))
+		}
+	}
 	ctx := a.stream.ctx
 	if ctx == nil {
 		ctx = context.Background()
@@ -192,6 +209,27 @@ func (a *Agent) shipperFor(db protocol.DatabaseSpec) (*pgstream.Shipper, error) 
 	m[db.ID] = &streamShipper{sh: sh, db: db, cancel: cancel, seen: time.Now()}
 	go sh.Run(ctx)
 	return sh, nil
+}
+
+// streamClusterKey says where db's server listens (its socket file).
+func streamClusterKey(db protocol.DatabaseSpec) string {
+	return filepath.Clean(db.SocketDir) + "/.s.PGSQL." + strconv.Itoa(db.Port)
+}
+
+// streamSystemID is db's server's system identifier ("" when it can't be
+// read now).
+func (a *Agent) streamSystemID(db protocol.DatabaseSpec) string {
+	src, err := a.streamSource(db)
+	if err != nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	id, err := src.SystemID(ctx)
+	if err != nil {
+		return ""
+	}
+	return id
 }
 
 // stopIdleShippers stops the shippers of databases no longer watched.
@@ -260,22 +298,37 @@ func (a *Agent) streamAdopt(ctx context.Context, db protocol.DatabaseSpec, p pro
 	if !st.Replication {
 		return res, errors.New("the user Rowsafe connects as can't stream WAL: it needs the REPLICATION privilege")
 	}
+	if p := st.SyncStandbyProblem(); p != "" {
+		return res, errors.New(p)
+	}
 	settings := map[string]string{}
-	add := func(name, from, to string) {
+	add := func(name, from, to string, restart bool) {
 		settings[name] = to
 		res.Plan = append(res.Plan, protocol.Change{Kind: "setting", Description: "ALTER SYSTEM SET " + name,
-			Setting: name, From: from, To: to, Restart: true})
+			Setting: name, From: from, To: to, Restart: restart})
 	}
 	if st.WalLevel == "minimal" {
-		add("wal_level", st.WalLevel, "replica")
+		add("wal_level", st.WalLevel, "replica", true)
 	}
 	if st.MaxWalSenders < 2 {
-		add("max_wal_senders", strconv.Itoa(st.MaxWalSenders), "10")
+		add("max_wal_senders", strconv.Itoa(st.MaxWalSenders), "10", true)
 	}
 	if st.MaxSlots < 1 {
-		add("max_replication_slots", strconv.Itoa(st.MaxSlots), "10")
+		add("max_replication_slots", strconv.Itoa(st.MaxSlots), "10", true)
 	}
-	res.RestartRequired = len(settings) > 0
+	if st.SlotKeepMB < 0 {
+		// Without a limit, WAL the slot holds while the agent is away (or
+		// after the database is removed from Rowsafe) can fill the disk.
+		// With one, PostgreSQL drops it instead: the agent records a gap
+		// and the next full backup starts a new restore window.
+		res.Plan = append(res.Plan, protocol.Change{Kind: "setting",
+			Description: "ALTER SYSTEM SET max_slot_wal_keep_size (so WAL kept for backups can never fill the disk)",
+			Setting:     "max_slot_wal_keep_size", From: "-1", To: slotKeepLimit(freeBytesNear(in.DataDirectory))})
+		settings["max_slot_wal_keep_size"] = res.Plan[len(res.Plan)-1].To
+	}
+	for _, c := range res.Plan {
+		res.RestartRequired = res.RestartRequired || c.Restart
+	}
 	if !p.Apply {
 		tl.Printf("plan only: %d changes, nothing was modified", len(res.Plan))
 		return res, nil
@@ -297,11 +350,22 @@ func (a *Agent) streamAdopt(ctx context.Context, db protocol.DatabaseSpec, p pro
 		tl.Printf("settings applied; PostgreSQL restart required before WAL can stream to the bucket")
 		return res, nil
 	}
+	if len(settings) > 0 {
+		tl.Printf("settings applied (no restart needed)")
+	}
 	if _, err := a.shipperFor(db); err != nil {
 		return res, err
 	}
-	tl.Printf("nothing to change: WAL streams to the bucket from a replication slot (no archive_command, no restart)")
+	tl.Printf("WAL streams to the bucket from a replication slot (no archive_command, no restart)")
 	return res, nil
+}
+
+// slotKeepLimit is the max_slot_wal_keep_size adopt proposes: a quarter of
+// the free disk next to the data directory, 1 to 100 GB (1 GB when the
+// free space isn't known).
+func slotKeepLimit(free int64) string {
+	gb := free / 4 >> 30
+	return strconv.FormatInt(min(max(gb, 1), 100), 10) + "GB"
 }
 
 // streamCheck proves the path: WAL streams, and everything PostgreSQL has
@@ -383,11 +447,11 @@ func (a *Agent) streamBackup(ctx context.Context, db protocol.DatabaseSpec, typ 
 	if err != nil {
 		return nil, err
 	}
-	m, err := src.BaseBackup(ctx, st, pgstream.BackupOptions{WaitWAL: sh.WaitWAL, Logf: tl.Printf})
+	m, err := src.BaseBackup(ctx, st, pgstream.BackupOptions{WAL: sh, Logf: tl.Printf})
 	if err != nil {
 		return nil, err
 	}
-	sh.ClearGap()
+	sh.ClearGap(m.Epoch)
 	if exp, err := pgstream.Expire(ctx, st, db.RetentionFull); err != nil {
 		tl.Printf("removing old backups failed (it is tried again after the next backup): %v", err)
 	} else if len(exp.Backups) > 0 || exp.Segments > 0 {
@@ -417,13 +481,7 @@ func (a *Agent) streamRestorePoint(ctx context.Context, db protocol.DatabaseSpec
 	if err != nil {
 		return nil, err
 	}
-	flush := func(ctx context.Context, lsn pgstream.LSN) error {
-		tl.Printf("created restore point %q at %s; waiting up to %s for its WAL to reach the bucket", p.Name, lsn, a.cfg.RestorePointTimeout)
-		fctx, cancel := context.WithTimeout(ctx, a.cfg.RestorePointTimeout)
-		defer cancel()
-		return sh.FlushTo(fctx, lsn)
-	}
-	mk, err := src.Mark(ctx, st, p.Name, flush)
+	mk, err := src.Mark(ctx, st, p.Name, markWAL{sh: sh, timeout: a.cfg.RestorePointTimeout, name: p.Name, tl: tl})
 	if mk == nil {
 		return nil, err
 	}
@@ -435,6 +493,24 @@ func (a *Agent) streamRestorePoint(ctx context.Context, db protocol.DatabaseSpec
 	res.Archived, res.ArchivedAt = true, &saved
 	tl.Printf("the restore point %q is in the bucket; it can be restored to", p.Name)
 	return res, nil
+}
+
+// markWAL is the shipper as a Mark waits for it: with the task's timeout
+// and a line in the task log.
+type markWAL struct {
+	sh      *pgstream.Shipper
+	timeout time.Duration
+	name    string
+	tl      *taskLog
+}
+
+func (m markWAL) Epoch() string { return m.sh.Epoch() }
+
+func (m markWAL) FlushTo(ctx context.Context, lsn pgstream.LSN) error {
+	m.tl.Printf("created restore point %q at %s; waiting up to %s for its WAL to reach the bucket", m.name, lsn, m.timeout)
+	fctx, cancel := context.WithTimeout(ctx, m.timeout)
+	defer cancel()
+	return m.sh.FlushTo(fctx, lsn)
 }
 
 // ---- restores (drills and copies) ----
@@ -496,7 +572,10 @@ func (s streamBackups) restore(ctx context.Context, dataDir, tablespaceDir strin
 		return err
 	}
 	t := pgstream.Target{Mark: target.Mark, XID: target.XID, Time: target.Time, Timeline: target.Timeline}
-	if pgstream.ValidLabel(target.BackupSet) {
+	if pgstream.ValidLabel(target.BackupSet) && target.Mark == "" && target.Time == nil && target.XID == 0 {
+		// A backup asked for by itself. With a Mark or a time, the backup
+		// is picked here: the control plane doesn't know which run of WAL
+		// (epoch) leads to the target.
 		t.Backup = target.BackupSet
 	}
 	res, err := pgstream.Restore(ctx, st, pgstream.RestoreOptions{DataDir: dataDir, TablespaceDir: tablespaceDir, Target: t,
@@ -512,5 +591,6 @@ func (s streamBackups) restore(ctx context.Context, dataDir, tablespaceDir strin
 		return err
 	}
 	tl.Printf("restored backup %s (%s); PostgreSQL replays the WAL from the bucket when it starts", res.Backup.Label, humanBytes(res.RestoredBytes))
-	return pgstream.WriteWALGetConfig(cfgPath, pgstream.WALGetConfig{Repo: repo, Stanza: s.db.Stanza, SegmentSize: res.Backup.SegmentSize})
+	return pgstream.WriteWALGetConfig(cfgPath, pgstream.WALGetConfig{Repo: repo, Stanza: s.db.Stanza, SegmentSize: res.Backup.SegmentSize,
+		Epoch: res.Backup.Epoch})
 }

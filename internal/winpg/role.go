@@ -20,6 +20,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/rowsafe/rowsafe/protocol"
 )
 
 // The agent's own PostgreSQL role on Windows, set up by the installer as
@@ -451,9 +452,8 @@ func (p RemovePlan) Changes() []string {
 	return out
 }
 
-// DefaultSlotName is the replication slot Rowsafe's backups stream from
-// (pgstream.DefaultSlot).
-const DefaultSlotName = "rowsafe"
+// DefaultSlotName is the replication slot Rowsafe's backups stream from.
+const DefaultSlotName = protocol.PGStreamSlot
 
 // PlanRemove reads what removing the role would change.
 func PlanRemove(ctx context.Context, conn *pgx.Conn) (RemovePlan, error) {

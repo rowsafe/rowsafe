@@ -241,6 +241,9 @@ func TestReplication(t *testing.T) {
 	if len(s.Fixes) != 1 || s.Fixes[0].ID != "drop_slot:old_replica" || !s.Fixes[0].Destructive {
 		t.Errorf("slot: %+v", s)
 	}
+	if strings.Contains(s.Explanation, "Rowsafe's own backup slot") {
+		t.Errorf("explains a slot that isn't Rowsafe's: %s", s.Explanation)
+	}
 	if l := finding(t, h, "replication_lag"); l.Severity != protocol.SeverityCritical {
 		t.Errorf("lag: %+v", l)
 	}
@@ -442,5 +445,23 @@ func TestRulesSections(t *testing.T) {
 	}
 	if f, c := r.Replication(true); len(f) != 0 || c.Detail != "No replicas." {
 		t.Errorf("replication %+v %+v", f, c)
+	}
+}
+
+// Rowsafe's own backup slot (the stream method), left behind when a
+// database is removed from Rowsafe or the agent stops: the finding fires,
+// says what it is, and offers its Drop slot fix.
+func TestRowsafeStreamSlot(t *testing.T) {
+	in := healthy()
+	in.Metrics[collect.MSlotInactiveRetain] = 4 << 30
+	in.Slots = []protocol.ReplicationSlot{{Name: protocol.PGStreamSlot, Type: "physical", RetainedBytes: ptr(int64(4 << 30))}}
+	h := Evaluate(in, now)
+	s := finding(t, h, "inactive_slot")
+	if !strings.Contains(s.Explanation, "Rowsafe's own backup slot") {
+		t.Errorf("explanation: %s", s.Explanation)
+	}
+	if len(s.Fixes) != 1 || s.Fixes[0].ID != "drop_slot:"+protocol.PGStreamSlot || !s.Fixes[0].Destructive ||
+		!strings.Contains(s.Fixes[0].Description, "removed from Rowsafe") {
+		t.Errorf("fix: %+v", s.Fixes)
 	}
 }

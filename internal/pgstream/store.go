@@ -33,9 +33,9 @@ import (
 //	backups/<label>/<tablespace oid>.tar.zst   each tablespace
 //	backups/<label>/backup_manifest.zst        PostgreSQL's backup manifest
 //	backups/<label>/manifest.json              Rowsafe's, written last: the backup is complete
-//	wal/<segment>.zst                          a complete WAL segment (000000010000000A000000FF)
-//	wal/<segment>.part/<from>-<to>.zst         bytes [from, to) of a segment not complete yet
-//	wal/<tli>.history.zst                      a timeline's history file
+//	wal/<epoch>/<segment>.zst                  a complete WAL segment (000000010000000A000000FF)
+//	wal/<epoch>/<segment>.part/<from>-<to>.zst bytes [from, to) of a segment not complete yet
+//	wal/<epoch>/<tli>.history.zst              a timeline's history file
 //	marks/<name>.json                          a Mark (restore point): position and time
 //
 // Names say where in the log, never what is in it.
@@ -274,39 +274,70 @@ func (s *Store) readMarker(ctx context.Context) (marker, error) {
 // Method is this backup method's name (ROWSAFE_PG_BACKUP_METHOD=stream).
 const Method = "stream"
 
-func segmentKey(name string) string { return walDir + name + ".zst" }
+// Epochs. The WAL in the bucket is kept in runs that are known to be one
+// unbroken history: wal/<epoch>/. A new epoch starts whenever the shipper
+// can't prove the server's WAL continues what is stored: the first start,
+// a gap (the slot was missing, invalidated or moved by someone else), or
+// WAL that went back (a server restored from a snapshot, a failover to a
+// replica that was behind, a restored copy promoted in its place). A
+// backup, a Mark and a restore use one epoch only, so WAL of an abandoned
+// history can never be mixed into a restore.
+var epochRE = regexp.MustCompile(`^[0-9]{8}-[0-9]{6}-[0-9]{6}$`)
 
-func partPrefix(name string) string { return walDir + name + partSuffix }
-
-func partKey(name string, from, to uint64) string {
-	return fmt.Sprintf("%s%08X-%08X.zst", partPrefix(name), from, to)
+// NewEpoch names a new epoch (sortable: its start time, in microseconds).
+func NewEpoch(now time.Time) string {
+	now = now.UTC()
+	return now.Format("20060102-150405-") + fmt.Sprintf("%06d", now.Nanosecond()/1000)
 }
 
-func historyKey(tli uint32) string { return walDir + HistoryName(tli) + ".zst" }
+// ValidEpoch reports whether s names an epoch.
+func ValidEpoch(s string) bool { return epochRE.MatchString(s) }
 
-// parsePartKey reads wal/<segment>.part/<from>-<to>.zst.
-func parsePartKey(key string) (segment string, from, to uint64, ok bool) {
-	rest, found := strings.CutPrefix(key, walDir)
+func epochDir(epoch string) string { return walDir + epoch + "/" }
+
+func segmentKey(epoch, name string) string { return epochDir(epoch) + name + ".zst" }
+
+func partPrefix(epoch, name string) string { return epochDir(epoch) + name + partSuffix }
+
+func partKey(epoch, name string, from, to uint64) string {
+	return fmt.Sprintf("%s%08X-%08X.zst", partPrefix(epoch, name), from, to)
+}
+
+func historyKey(epoch string, tli uint32) string { return epochDir(epoch) + HistoryName(tli) + ".zst" }
+
+// keyEpoch reads the epoch of a wal/<epoch>/... key.
+func keyEpoch(key string) (epoch, rest string, ok bool) {
+	r, found := strings.CutPrefix(key, walDir)
 	if !found {
-		return "", 0, 0, false
+		return "", "", false
+	}
+	epoch, rest, found = strings.Cut(r, "/")
+	return epoch, rest, found && ValidEpoch(epoch)
+}
+
+// parsePartKey reads wal/<epoch>/<segment>.part/<from>-<to>.zst.
+func parsePartKey(key string) (epoch, segment string, from, to uint64, ok bool) {
+	epoch, rest, found := keyEpoch(key)
+	if !found {
+		return "", "", 0, 0, false
 	}
 	seg, piece, found := strings.Cut(rest, partSuffix)
 	if !found || !segmentRE.MatchString(seg) {
-		return "", 0, 0, false
+		return "", "", 0, 0, false
 	}
 	var f, t uint64
 	if n, err := fmt.Sscanf(piece, "%08X-%08X.zst", &f, &t); n != 2 || err != nil || t <= f || piece != fmt.Sprintf("%08X-%08X.zst", f, t) {
-		return "", 0, 0, false
+		return "", "", 0, 0, false
 	}
-	return seg, f, t, true
+	return epoch, seg, f, t, true
 }
 
-// parseSegmentKey reads wal/<segment>.zst.
-func parseSegmentKey(key string) (string, bool) {
-	rest, found := strings.CutPrefix(key, walDir)
+// parseSegmentKey reads wal/<epoch>/<segment>.zst.
+func parseSegmentKey(key string) (epoch, name string, ok bool) {
+	epoch, rest, found := keyEpoch(key)
 	if !found {
-		return "", false
+		return "", "", false
 	}
-	name, found := strings.CutSuffix(rest, ".zst")
-	return name, found && segmentRE.MatchString(name)
+	name, found = strings.CutSuffix(rest, ".zst")
+	return epoch, name, found && segmentRE.MatchString(name)
 }

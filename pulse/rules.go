@@ -421,7 +421,7 @@ func (e *evaluator) replication(fresh bool) {
 			drops := e.slotFixes(1 << 20)
 			e.add(protocol.Finding{ID: "inactive_slot", Category: CatReplication, Severity: protocol.SeverityWarning, Penalty: 10,
 				Title:       fmt.Sprintf("An unused replication slot is holding %s of disk", Bytes(v)),
-				Explanation: "A replication slot keeps PostgreSQL's change log until its consumer reads it. Its consumer is gone, so the log grows until the disk is full.",
+				Explanation: "A replication slot keeps PostgreSQL's change log until its consumer reads it. Its consumer is gone, so the log grows until the disk is full." + e.ownSlotNote(),
 				Action:      "If the replica or tool that used it is gone for good, drop the slot.",
 				Command:     withFixes(drops, "", "SELECT slot_name, active FROM pg_replication_slots; SELECT pg_drop_replication_slot('NAME');"),
 				Fixes:       drops})

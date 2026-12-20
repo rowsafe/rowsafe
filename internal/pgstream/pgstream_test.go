@@ -8,6 +8,7 @@ import (
 	"io"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -112,23 +113,33 @@ func TestHistory(t *testing.T) {
 	}
 }
 
+// te is the epoch of the unit tests.
+const te = "20261220-010203-000004"
+
 func TestPartKeys(t *testing.T) {
-	k := partKey("000000010000000000000003", 0x10, 0x2000)
-	if k != "wal/000000010000000000000003.part/00000010-00002000.zst" {
+	k := partKey(te, "000000010000000000000003", 0x10, 0x2000)
+	if k != "wal/"+te+"/000000010000000000000003.part/00000010-00002000.zst" {
 		t.Fatal(k)
 	}
-	seg, from, to, ok := parsePartKey(k)
-	if !ok || seg != "000000010000000000000003" || from != 0x10 || to != 0x2000 {
+	e, seg, from, to, ok := parsePartKey(k)
+	if !ok || e != te || seg != "000000010000000000000003" || from != 0x10 || to != 0x2000 {
 		t.Fatal(seg, from, to, ok)
 	}
-	for _, bad := range []string{"wal/000000010000000000000003.zst", "wal/x.part/00000000-00000010.zst",
-		"wal/000000010000000000000003.part/00000010-00000010.zst", "wal/000000010000000000000003.part/10-20.zst"} {
-		if _, _, _, ok := parsePartKey(bad); ok {
+	for _, bad := range []string{"wal/" + te + "/000000010000000000000003.zst", "wal/" + te + "/x.part/00000000-00000010.zst",
+		"wal/" + te + "/000000010000000000000003.part/00000010-00000010.zst", "wal/" + te + "/000000010000000000000003.part/10-20.zst",
+		"wal/000000010000000000000003.part/00000010-00002000.zst", "wal/2026/000000010000000000000003.part/00000010-00002000.zst"} {
+		if _, _, _, _, ok := parsePartKey(bad); ok {
 			t.Errorf("%s parsed", bad)
 		}
 	}
-	if name, ok := parseSegmentKey("wal/000000010000000000000003.zst"); !ok || name != "000000010000000000000003" {
+	if e, name, ok := parseSegmentKey("wal/" + te + "/000000010000000000000003.zst"); !ok || e != te || name != "000000010000000000000003" {
 		t.Error("segment key")
+	}
+	if _, _, ok := parseSegmentKey("wal/000000010000000000000003.zst"); ok {
+		t.Error("a key without an epoch parsed")
+	}
+	if e := NewEpoch(time.Date(2026, 12, 20, 1, 2, 3, 4567, time.UTC)); e != "20261220-010203-000004" || !ValidEpoch(e) {
+		t.Error(e)
 	}
 }
 
@@ -222,12 +233,12 @@ func TestFetchWALFromPieces(t *testing.T) {
 	// Pieces as two agent runs upload them: [0,1000) [1000,3000), then
 	// again from 0 after a restart: [0,2500) [2500,4000).
 	for _, p := range [][2]uint64{{0, 1000}, {1000, 3000}, {0, 2500}, {2500, 4000}} {
-		if err := st.putBytes(ctx, partKey(name, p[0], p[1]), seg[p[0]:p[1]]); err != nil {
+		if err := st.putBytes(ctx, partKey(te, name, p[0], p[1]), seg[p[0]:p[1]]); err != nil {
 			t.Fatal(err)
 		}
 	}
 	var buf bytes.Buffer
-	if err := FetchWAL(ctx, st, name, segSize, &buf); err != nil {
+	if err := FetchWAL(ctx, st, te, name, segSize, &buf); err != nil {
 		t.Fatal(err)
 	}
 	got := buf.Bytes()
@@ -240,39 +251,39 @@ func TestFetchWALFromPieces(t *testing.T) {
 	if !bytes.Equal(got[4000:], make([]byte, segSize-4000)) {
 		t.Fatal("the rest must be zeros")
 	}
-	if err := VerifyWAL(ctx, st, 0x5*segSize, 0x5*segSize+4000, 1, segSize); err != nil {
+	if err := VerifyWAL(ctx, st, te, 0x5*segSize, 0x5*segSize+4000, 1, segSize); err != nil {
 		t.Fatal(err)
 	}
-	if err := VerifyWAL(ctx, st, 0x5*segSize, 0x5*segSize+4001, 1, segSize); err == nil {
+	if err := VerifyWAL(ctx, st, te, 0x5*segSize, 0x5*segSize+4001, 1, segSize); err == nil {
 		t.Fatal("a byte past the pieces passed")
 	}
 	// The complete segment wins.
-	if err := st.putBytes(ctx, segmentKey(name), seg); err != nil {
+	if err := st.putBytes(ctx, segmentKey(te, name), seg); err != nil {
 		t.Fatal(err)
 	}
 	buf.Reset()
-	if err := FetchWAL(ctx, st, name, segSize, &buf); err != nil || !bytes.Equal(buf.Bytes(), seg) {
+	if err := FetchWAL(ctx, st, te, name, segSize, &buf); err != nil || !bytes.Equal(buf.Bytes(), seg) {
 		t.Fatal("complete segment", err)
 	}
-	if err := FetchWAL(ctx, st, "000000010000000000000006", segSize, &buf); !errors.Is(err, ErrNotFound) {
+	if err := FetchWAL(ctx, st, te, "000000010000000000000006", segSize, &buf); !errors.Is(err, ErrNotFound) {
 		t.Fatal(err)
 	}
-	if err := FetchWAL(ctx, st, "00000002.history", segSize, &buf); !errors.Is(err, ErrNotFound) {
+	if err := FetchWAL(ctx, st, te, "00000002.history", segSize, &buf); !errors.Is(err, ErrNotFound) {
 		t.Fatal(err)
 	}
-	if err := st.putBytes(ctx, historyKey(2), []byte("1\t0/5000000\tx\n")); err != nil {
+	if err := st.putBytes(ctx, historyKey(te, 2), []byte("1\t0/5000000\tx\n")); err != nil {
 		t.Fatal(err)
 	}
 	buf.Reset()
-	if err := FetchWAL(ctx, st, "00000002.history", segSize, &buf); err != nil || buf.String() != "1\t0/5000000\tx\n" {
+	if err := FetchWAL(ctx, st, te, "00000002.history", segSize, &buf); err != nil || buf.String() != "1\t0/5000000\tx\n" {
 		t.Fatal(err, buf.String())
 	}
 	dir := t.TempDir()
 	dest := filepath.Join(dir, "RECOVERYXLOG")
-	if err := WALGet(ctx, st, name, dest, segSize); err != nil {
+	if err := WALGet(ctx, st, te, name, dest, segSize); err != nil {
 		t.Fatal(err)
 	}
-	if err := WALGet(ctx, st, "000000010000000000000007", filepath.Join(dir, "x"), segSize); !errors.Is(err, ErrNotFound) {
+	if err := WALGet(ctx, st, te, "000000010000000000000007", filepath.Join(dir, "x"), segSize); !errors.Is(err, ErrNotFound) {
 		t.Fatal(err)
 	}
 	if matches, _ := filepath.Glob(filepath.Join(dir, "*.rowsafe-tmp")); len(matches) > 0 {
@@ -288,7 +299,7 @@ func TestExpire(t *testing.T) {
 	base := time.Now().Add(-10 * day).UTC()
 	for i, l := range []LSN{0x1000028, 0x5000028, 0x9000028} {
 		label := NewLabel(base.Add(time.Duration(i) * day))
-		m := Manifest{Label: label, Type: "full", SegmentSize: segSize, StartLSN: l, StopLSN: l + 0x100,
+		m := Manifest{Label: label, Type: "full", Epoch: te, SegmentSize: segSize, StartLSN: l, StopLSN: l + 0x100,
 			StoppedAt: base.Add(time.Duration(i) * day), Archives: []Archive{{Key: backupKey(label, "base.tar.zst")}}}
 		if err := st.putBytes(ctx, m.Archives[0].Key, []byte("tar")); err != nil {
 			t.Fatal(err)
@@ -299,20 +310,29 @@ func TestExpire(t *testing.T) {
 	}
 	for n := uint64(0); n < 12; n++ {
 		name := SegmentName(1, n, segSize)
-		if err := st.putBytes(ctx, segmentKey(name), []byte("wal")); err != nil {
+		if err := st.putBytes(ctx, segmentKey(te, name), []byte("wal")); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := st.putBytes(ctx, partKey(SegmentName(1, 11, segSize), 0, 10), []byte("0123456789")); err != nil {
+	if err := st.putBytes(ctx, partKey(te, SegmentName(1, 11, segSize), 0, 10), []byte("0123456789")); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.putBytes(ctx, partKey(SegmentName(1, 12, segSize), 0, 10), []byte("0123456789")); err != nil {
+	if err := st.putBytes(ctx, partKey(te, SegmentName(1, 12, segSize), 0, 10), []byte("0123456789")); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.putBytes(ctx, historyKey(2), []byte("1\t0/1\tx\n")); err != nil {
+	if err := st.putBytes(ctx, historyKey(te, 2), []byte("1\t0/1\tx\n")); err != nil {
 		t.Fatal(err)
 	}
-	for _, mk := range []MarkRecord{{Name: "old", LSN: 0x2000000}, {Name: "new", LSN: 0x6000000}} {
+	// An older epoch nothing restores from any more, and a newer one the
+	// shipper writes now (no backup yet).
+	const older, newer = "20261101-000000-000000", "20261230-000000-000000"
+	for _, k := range []string{segmentKey(older, SegmentName(1, 20, segSize)), historyKey(older, 2), partKey(newer, SegmentName(2, 1, segSize), 0, 10)} {
+		if err := st.putBytes(ctx, k, []byte("0123456789")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, mk := range []MarkRecord{{Name: "old", LSN: 0x2000000, Epoch: te}, {Name: "new", LSN: 0x6000000, Epoch: te},
+		{Name: "other-run", LSN: 0x7000000, Epoch: older}, {Name: "current-run", LSN: 0x1000100, Epoch: newer}} {
 		if err := st.putJSON(ctx, markKey(mk.Name), mk); err != nil {
 			t.Fatal(err)
 		}
@@ -321,16 +341,19 @@ func TestExpire(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Backups) != 1 || len(res.Kept) != 2 || len(res.Marks) != 1 || res.Marks[0] != "old" {
+	slices.Sort(res.Marks)
+	if len(res.Backups) != 1 || len(res.Kept) != 2 || strings.Join(res.Marks, ",") != "old,other-run" {
 		t.Fatalf("%+v", res)
 	}
 	keys := strings.Join(srv.Keys(), "\n")
-	for _, gone := range []string{SegmentName(1, 4, segSize) + ".zst", SegmentName(1, 11, segSize) + ".part/", "marks/old.json", res.Backups[0]} {
+	for _, gone := range []string{SegmentName(1, 4, segSize) + ".zst", SegmentName(1, 11, segSize) + ".part/", "marks/old.json", res.Backups[0],
+		"wal/" + older + "/", "marks/other-run.json"} {
 		if strings.Contains(keys, gone) {
 			t.Errorf("%s is still there", gone)
 		}
 	}
-	for _, kept := range []string{SegmentName(1, 5, segSize) + ".zst", SegmentName(1, 12, segSize) + ".part/", "00000002.history", "marks/new.json", res.Kept[0]} {
+	for _, kept := range []string{SegmentName(1, 5, segSize) + ".zst", SegmentName(1, 12, segSize) + ".part/", te + "/00000002.history", "marks/new.json", res.Kept[0],
+		"wal/" + newer + "/" + SegmentName(2, 1, segSize), "marks/current-run.json"} {
 		if !strings.Contains(keys, kept) {
 			t.Errorf("%s was removed", kept)
 		}

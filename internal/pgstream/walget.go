@@ -28,8 +28,9 @@ type segmentObjects struct {
 	Pieces   []walPiece
 }
 
-// indexWAL groups the listed wal/ objects by segment name.
-func indexWAL(objs []objstore.Object) map[string]*segmentObjects {
+// indexWAL groups the listed objects of one epoch by segment name (objects
+// of other epochs are left out).
+func indexWAL(epoch string, objs []objstore.Object) map[string]*segmentObjects {
 	idx := map[string]*segmentObjects{}
 	get := func(name string) *segmentObjects {
 		so := idx[name]
@@ -40,11 +41,13 @@ func indexWAL(objs []objstore.Object) map[string]*segmentObjects {
 		return so
 	}
 	for _, o := range objs {
-		if name, ok := parseSegmentKey(o.Key); ok {
-			get(name).Complete = true
+		if e, name, ok := parseSegmentKey(o.Key); ok {
+			if e == epoch {
+				get(name).Complete = true
+			}
 			continue
 		}
-		if name, from, to, ok := parsePartKey(o.Key); ok {
+		if e, name, from, to, ok := parsePartKey(o.Key); ok && e == epoch {
 			so := get(name)
 			so.Pieces = append(so.Pieces, walPiece{Key: o.Key, From: from, To: to})
 		}
@@ -86,17 +89,20 @@ func coverPlan(pieces []walPiece) (plan []walPiece, covered uint64) {
 	}
 }
 
-// VerifyWAL checks that the bucket holds every byte of WAL from from to to
-// on timeline tli: complete segments, or pieces reaching to.
-func VerifyWAL(ctx context.Context, st *Store, from, to LSN, tli uint32, segSize uint64) error {
+// VerifyWAL checks that epoch holds every byte of WAL from from to to on
+// timeline tli: complete segments, or pieces reaching to.
+func VerifyWAL(ctx context.Context, st *Store, epoch string, from, to LSN, tli uint32, segSize uint64) error {
+	if !ValidEpoch(epoch) {
+		return fmt.Errorf("invalid WAL epoch %q", epoch)
+	}
 	if to <= from {
 		return nil
 	}
-	objs, err := st.list(ctx, walDir)
+	objs, err := st.list(ctx, epochDir(epoch))
 	if err != nil {
 		return err
 	}
-	idx := indexWAL(objs)
+	idx := indexWAL(epoch, objs)
 	last := segNo(to-1, segSize)
 	for n := segNo(from, segSize); n <= last; n++ {
 		name := SegmentName(tli, n, segSize)
@@ -118,29 +124,44 @@ func VerifyWAL(ctx context.Context, st *Store, from, to LSN, tli uint32, segSize
 	return nil
 }
 
+// errPiecesMoved: pieces listed for a segment were gone when read (the
+// shipper uploaded the complete segment meanwhile and removed them). Read
+// again; never taken for "not in the bucket".
+var errPiecesMoved = errors.New("the pieces of a WAL segment changed while it was read")
+
 // FetchWAL writes the WAL file name (a segment, or a timeline history
-// file) to w, as restore_command must hand it to PostgreSQL. A segment
-// only partly in the bucket (the newest one) is padded with zeros to its
-// full size, like pg_receivewal's .partial files: PostgreSQL reads up to
-// the last complete record and stops there. It returns ErrNotFound when
-// the bucket doesn't have the file.
-func FetchWAL(ctx context.Context, st *Store, name string, segSize uint64, w io.Writer) error {
+// file) of epoch to w, as restore_command must hand it to PostgreSQL. A
+// segment only partly in the bucket (the newest one) is padded with zeros
+// to its full size, like pg_receivewal's .partial files: PostgreSQL reads
+// up to the last complete record and stops there. It returns ErrNotFound
+// only when the bucket has nothing of the file, and errPiecesMoved when
+// what it listed went away while it read (w then holds a part: start
+// again).
+func FetchWAL(ctx context.Context, st *Store, epoch, name string, segSize uint64, w io.Writer) error {
+	if !ValidEpoch(epoch) {
+		return fmt.Errorf("invalid WAL epoch %q", epoch)
+	}
 	if tli, ok := parseHistoryName(name); ok {
-		return copyObject(ctx, st, historyKey(tli), w)
+		return copyObject(ctx, st, historyKey(epoch, tli), w)
 	}
 	if _, _, ok := ParseSegmentName(name, segSize); !ok {
 		return ErrNotFound // .partial, .backup and anything else: not kept
 	}
-	err := copyObject(ctx, st, segmentKey(name), w)
+	err := copyObject(ctx, st, segmentKey(epoch, name), w)
 	if !errors.Is(err, ErrNotFound) {
 		return err
 	}
-	objs, err := st.list(ctx, partPrefix(name))
+	objs, err := st.list(ctx, partPrefix(epoch, name))
 	if err != nil {
 		return err
 	}
-	so := indexWAL(objs)[name]
+	so := indexWAL(epoch, objs)[name]
 	if so == nil {
+		// Nothing listed: maybe the complete segment arrived (and its
+		// pieces went) between the two looks.
+		if err := copyObject(ctx, st, segmentKey(epoch, name), w); !errors.Is(err, ErrNotFound) {
+			return err
+		}
 		return ErrNotFound
 	}
 	plan, covered := coverPlan(so.Pieces)
@@ -153,6 +174,9 @@ func FetchWAL(ctx context.Context, st *Store, name string, segSize uint64, w io.
 	var pos uint64
 	for _, p := range plan {
 		r, err := st.open(ctx, p.Key)
+		if errors.Is(err, ErrNotFound) {
+			return errPiecesMoved
+		}
 		if err != nil {
 			return err
 		}
@@ -192,10 +216,11 @@ func copyObject(ctx context.Context, st *Store, key string, w io.Writer) error {
 	return nil
 }
 
-// WALGet is restore_command: it writes the WAL file name to path (relative
-// to the current directory, PostgreSQL's data directory), atomically, or
-// returns ErrNotFound. It never leaves a part of a file at path.
-func WALGet(ctx context.Context, st *Store, name, path string, segSize uint64) error {
+// WALGet is restore_command: it writes the WAL file name of epoch to path
+// (relative to the current directory, PostgreSQL's data directory),
+// atomically, or returns ErrNotFound. It never leaves a part of a file at
+// path.
+func WALGet(ctx context.Context, st *Store, epoch, name, path string, segSize uint64) error {
 	if strings.ContainsAny(name, `/\`) || name == "" {
 		return fmt.Errorf("invalid WAL file name %q", name)
 	}
@@ -203,11 +228,23 @@ func WALGet(ctx context.Context, st *Store, name, path string, segSize uint64) e
 		return fmt.Errorf("invalid WAL segment size %d", segSize)
 	}
 	tmp := path + ".rowsafe-tmp"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	f, err := openPrivate(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY)
 	if err != nil {
 		return err
 	}
-	err = FetchWAL(ctx, st, name, segSize, f)
+	for attempt := 0; ; attempt++ {
+		err = FetchWAL(ctx, st, epoch, name, segSize, f)
+		if !errors.Is(err, errPiecesMoved) || attempt == 4 {
+			break
+		}
+		// Start the file again from what the bucket holds now.
+		if err = f.Truncate(0); err == nil {
+			_, err = f.Seek(0, io.SeekStart)
+		}
+		if err != nil {
+			break
+		}
+	}
 	if err == nil {
 		err = f.Sync()
 	}
@@ -225,10 +262,10 @@ func WALGet(ctx context.Context, st *Store, name, path string, segSize uint64) e
 	return nil
 }
 
-// readHistory reads timeline tli's history file from the bucket.
-func readHistory(ctx context.Context, st *Store, tli uint32) ([]timelineSwitch, error) {
+// readHistory reads timeline tli's history file from epoch.
+func readHistory(ctx context.Context, st *Store, epoch string, tli uint32) ([]timelineSwitch, error) {
 	var buf bytes.Buffer
-	if err := copyObject(ctx, st, historyKey(tli), &buf); err != nil {
+	if err := copyObject(ctx, st, historyKey(epoch, tli), &buf); err != nil {
 		return nil, err
 	}
 	return parseHistory(buf.Bytes())

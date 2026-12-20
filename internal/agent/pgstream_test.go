@@ -165,11 +165,28 @@ func TestStreamAgentEndToEnd(t *testing.T) {
 
 	step("adopt (plan)", func(tl *taskLog) error {
 		res, err := a.streamAdopt(ctx, db, protocol.AdoptParams{}, tl)
-		if err == nil && (res.RestartRequired || len(res.Plan) > 0) {
-			t.Fatalf("a default PostgreSQL needs no change to stream: %+v", res.Plan)
+		if err != nil {
+			return err
+		}
+		// A default PostgreSQL streams as it is; only a limit on the WAL a
+		// slot may hold is proposed, without a restart.
+		if res.RestartRequired || len(res.Plan) != 1 || res.Plan[0].Setting != "max_slot_wal_keep_size" || res.Plan[0].Restart {
+			t.Fatalf("plan %+v", res.Plan)
+		}
+		return nil
+	})
+	step("adopt (apply)", func(tl *taskLog) error {
+		res, err := a.streamAdopt(ctx, db, protocol.AdoptParams{Apply: true}, tl)
+		if err == nil && (!res.Applied || res.RestartRequired) {
+			t.Fatalf("apply %+v", res)
 		}
 		return err
 	})
+	var keep string
+	query1(t, ctx, a, db, `SHOW max_slot_wal_keep_size`, &keep)
+	if keep == "-1" || keep == "" {
+		t.Fatalf("max_slot_wal_keep_size is still %q", keep)
+	}
 	step("check", func(tl *taskLog) error {
 		res, err := a.streamCheck(ctx, db, tl)
 		if err == nil && !res.OK {
@@ -236,4 +253,48 @@ func TestStreamAgentEndToEnd(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+func query1(t *testing.T, ctx context.Context, a *Agent, db protocol.DatabaseSpec, q string, dest ...any) {
+	t.Helper()
+	conn, err := a.target(db).Connect(ctx, "postgres")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	if err := conn.QueryRow(ctx, q).Scan(dest...); err != nil {
+		t.Fatalf("%s: %v", q, err)
+	}
+}
+
+func TestSlotKeepLimit(t *testing.T) {
+	for free, want := range map[int64]string{0: "1GB", 2 << 30: "1GB", 40 << 30: "10GB", 1 << 42: "100GB"} {
+		if got := slotKeepLimit(free); got != want {
+			t.Errorf("slotKeepLimit(%d) = %s, want %s", free, got, want)
+		}
+	}
+}
+
+// TestStreamRefusesSecondEntryForOneServer: two database entries for one
+// PostgreSQL server would take turns on its replication slot.
+func TestStreamRefusesSecondEntryForOneServer(t *testing.T) {
+	a := &Agent{cfg: Config{PGBackupMethod: PGBackupStream, PGUser: "postgres", StateDir: t.TempDir()},
+		log: slog.New(slog.DiscardHandler)}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a.streamRun(ctx)
+	one := protocol.DatabaseSpec{ID: "db1", Name: "shop", Stanza: "shop", Engine: protocol.EnginePostgreSQL, Port: 1, SocketDir: "/nonexistent"}
+	two := one
+	two.ID, two.Name, two.Stanza, two.SocketDir = "db2", "shop-again", "shop2", "/nonexistent/"
+	if _, err := a.shipperFor(one); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.shipperFor(two); err == nil || !strings.Contains(err.Error(), "same PostgreSQL server") {
+		t.Fatalf("a second entry for the same server: %v", err)
+	}
+	other := two
+	other.Port = 2
+	if _, err := a.shipperFor(other); err != nil {
+		t.Fatalf("another server: %v", err)
+	}
 }

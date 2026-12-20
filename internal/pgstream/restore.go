@@ -101,14 +101,6 @@ func PickBackup(ctx context.Context, st *Store, t Target) (Manifest, error) {
 	if len(all) == 0 {
 		return Manifest{}, errors.New("there is no complete backup to restore from yet")
 	}
-	if t.Backup != "" {
-		for _, m := range all {
-			if m.Label == t.Backup {
-				return m, nil
-			}
-		}
-		return Manifest{}, fmt.Errorf("the backup %s is no longer in the bucket (retention may have removed it); pick a later point", t.Backup)
-	}
 	fits := func(Manifest) bool { return true }
 	switch {
 	case t.Mark != "":
@@ -119,9 +111,21 @@ func PickBackup(ctx context.Context, st *Store, t Target) (Manifest, error) {
 		if err != nil {
 			return Manifest{}, err
 		}
-		fits = func(m Manifest) bool { return m.StopLSN <= mk.LSN }
+		// Only a backup of the Mark's own run of WAL leads to it.
+		fits = func(m Manifest) bool { return m.Epoch == mk.Epoch && m.StopLSN <= mk.LSN }
 	case t.Time != nil:
 		fits = func(m Manifest) bool { return m.StoppedAt.Before(*t.Time) }
+	}
+	if t.Backup != "" {
+		for _, m := range all {
+			if m.Label == t.Backup {
+				if !fits(m) {
+					return Manifest{}, fmt.Errorf("the backup %s can't be restored to that point (it ended after it, or belongs to another run of WAL)", t.Backup)
+				}
+				return m, nil
+			}
+		}
+		return Manifest{}, fmt.Errorf("the backup %s is no longer in the bucket (retention may have removed it); pick a later point", t.Backup)
 	}
 	for i := len(all) - 1; i >= 0; i-- {
 		if fits(all[i]) {
@@ -173,7 +177,7 @@ func Restore(ctx context.Context, st *Store, o RestoreOptions) (*RestoreResult, 
 	// PostgreSQL makes pg_tblspc's links from it at start.
 	mapPath := filepath.Join(o.DataDir, "tablespace_map")
 	if tsMap.Len() > 0 {
-		if err := os.WriteFile(mapPath, []byte(tsMap.String()), 0o600); err != nil {
+		if err := writePrivateFile(mapPath, []byte(tsMap.String())); err != nil {
 			return nil, err
 		}
 	} else {
@@ -183,7 +187,7 @@ func Restore(ctx context.Context, st *Store, o RestoreOptions) (*RestoreResult, 
 		return nil, fmt.Errorf("the restored backup has no backup_label: %w", err)
 	}
 	for _, d := range []string{"pg_wal", filepath.Join("pg_wal", "archive_status")} {
-		if err := os.MkdirAll(filepath.Join(o.DataDir, d), 0o700); err != nil {
+		if err := mkdirPrivate(filepath.Join(o.DataDir, d)); err != nil {
 			return nil, err
 		}
 	}
@@ -198,13 +202,13 @@ func emptyDir(dir string) error {
 	entries, err := os.ReadDir(dir)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
-		return os.MkdirAll(dir, 0o700)
+		return mkdirPrivate(dir)
 	case err != nil:
 		return err
 	case len(entries) > 0:
 		return fmt.Errorf("%s is not empty", dir)
 	}
-	return os.Chmod(dir, 0o700)
+	return chmodPrivate(dir)
 }
 
 // escapeTablespacePath writes a path the way tablespace_map wants it:
@@ -248,14 +252,14 @@ func extract(ctx context.Context, st *Store, a Archive, dir string) (int64, erro
 		target := filepath.Join(dir, filepath.FromSlash(name))
 		switch h.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(target, 0o700); err != nil {
+			if err := mkdirPrivate(target); err != nil {
 				return total, err
 			}
 		case tar.TypeReg:
-			if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+			if err := mkdirPrivate(filepath.Dir(target)); err != nil {
 				return total, err
 			}
-			f, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+			f, err := openPrivate(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY)
 			if err != nil {
 				return total, err
 			}
@@ -304,7 +308,7 @@ func writeRecoveryConf(dataDir string, t Target, restoreCommand string) error {
 	for _, f := range []string{"standby.signal", "recovery.signal"} {
 		_ = os.Remove(filepath.Join(dataDir, f))
 	}
-	if err := os.WriteFile(filepath.Join(dataDir, "recovery.signal"), nil, 0o600); err != nil {
+	if err := writePrivateFile(filepath.Join(dataDir, "recovery.signal"), nil); err != nil {
 		return err
 	}
 	lines := [][2]string{{"restore_command", restoreCommand}}
@@ -333,7 +337,7 @@ func writeRecoveryConf(dataDir string, t Target, restoreCommand string) error {
 	for _, l := range lines {
 		fmt.Fprintf(&b, "%s = %s\n", l[0], confQuote(l[1]))
 	}
-	f, err := os.OpenFile(filepath.Join(dataDir, "postgresql.auto.conf"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	f, err := openPrivate(filepath.Join(dataDir, "postgresql.auto.conf"), os.O_CREATE|os.O_APPEND|os.O_WRONLY)
 	if err != nil {
 		return err
 	}
@@ -369,6 +373,9 @@ type WALGetConfig struct {
 	Repo        pgbackrest.Repo `json:"repo"`
 	Stanza      string          `json:"stanza"`
 	SegmentSize uint64          `json:"wal_segment_size"`
+	// Epoch is the restored backup's run of WAL (Manifest.Epoch): only its
+	// WAL is ever handed to PostgreSQL.
+	Epoch string `json:"wal_epoch"`
 }
 
 // WriteWALGetConfig writes c to path (0600).
@@ -378,7 +385,7 @@ func WriteWALGetConfig(path string, c WALGetConfig) error {
 		return err
 	}
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	if err := writePrivateFile(tmp, b); err != nil {
 		return err
 	}
 	return os.Rename(tmp, path)
@@ -415,6 +422,9 @@ func RunWALGet(ctx context.Context, configPath, name, dest string) (int, string)
 	if err != nil {
 		return WALGetFatal, err.Error()
 	}
+	if !ValidEpoch(c.Epoch) {
+		return WALGetFatal, fmt.Sprintf("%s names no WAL epoch", configPath)
+	}
 	st, err := OpenStore(c.Repo, c.Stanza)
 	if err != nil {
 		return WALGetFatal, err.Error()
@@ -428,7 +438,7 @@ func RunWALGet(ctx context.Context, configPath, name, dest string) (int, string)
 			case <-time.After(time.Duration(attempt*attempt) * 2 * time.Second):
 			}
 		}
-		err := WALGet(ctx, st, name, dest, c.SegmentSize)
+		err := WALGet(ctx, st, c.Epoch, name, dest, c.SegmentSize)
 		switch {
 		case err == nil:
 			return WALGetOK, ""

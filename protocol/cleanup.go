@@ -35,6 +35,11 @@ type PreparedXact struct {
 	XminAge int64 `json:"xmin_age"`
 }
 
+// PGStreamSlot is the physical replication slot Rowsafe's own PostgreSQL
+// backups (ROWSAFE_PG_BACKUP_METHOD=stream) stream WAL through. Pulse
+// explains it when it holds WAL with nothing reading it.
+const PGStreamSlot = "rowsafe"
+
 const (
 	// MaintRollbackPrepared: ROLLBACK PREPARED GID in DB, if a prepared
 	// transaction with that GID, prepared at PreparedAt, still exists.

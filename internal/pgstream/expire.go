@@ -7,12 +7,13 @@ import (
 )
 
 // Retention, as pgBackRest's repo1-retention-full: the newest RetentionFull
-// full backups stay; older ones go, with the WAL only they needed (every
-// segment before the oldest kept backup's start, on any timeline) and the
-// Marks before the oldest kept backup's end, which nothing can restore to
-// any more. Leftovers of failed backups (no manifest, two days old) and
-// pieces of segments uploaded whole since go too. Timeline history files
-// stay: they are tiny and restores look for them.
+// full backups stay; older ones go, with the WAL only they needed (in each
+// epoch, every segment before its oldest kept backup's start, on any
+// timeline; epochs no kept backup uses, whole, except the newest one) and
+// the Marks no kept backup can restore to any more. Leftovers of failed
+// backups (no manifest, two days old) and pieces of segments uploaded whole
+// since go too. Timeline history files of kept epochs stay: they are tiny
+// and restores look for them.
 
 // DefaultRetentionFull is how many full backups stay when the database's
 // setting is unset.
@@ -60,14 +61,25 @@ func Expire(ctx context.Context, st *Store, retentionFull int) (ExpireResult, er
 		res.Kept = append(res.Kept, m.Label)
 	}
 	var keys []string
-	var oldest *Manifest
-	if len(all) > 0 {
-		oldest = &all[0]
+	// Per epoch, the oldest kept backup: the WAL before its start goes.
+	// Epochs no kept backup uses go whole, except the newest, which the
+	// shipper may still be writing (its first backup isn't made yet).
+	oldest := map[string]Manifest{}
+	for _, m := range all {
+		if _, ok := oldest[m.Epoch]; !ok {
+			oldest[m.Epoch] = m
+		}
+	}
+	newest := ""
+	for _, o := range objs {
+		if e, _, ok := keyEpoch(o.Key); ok && e > newest {
+			newest = e
+		}
 	}
 	segComplete := map[string]bool{}
 	for _, o := range objs {
-		if name, ok := parseSegmentKey(o.Key); ok {
-			segComplete[name] = true
+		if e, name, ok := parseSegmentKey(o.Key); ok {
+			segComplete[e+"/"+name] = true
 		}
 	}
 	for _, o := range objs {
@@ -84,38 +96,49 @@ func Expire(ctx context.Context, st *Store, retentionFull int) (ExpireResult, er
 				}
 			}
 		case strings.HasPrefix(o.Key, walDir):
-			name, ok := parseSegmentKey(o.Key)
+			epoch, _, ok := keyEpoch(o.Key)
+			if !ok {
+				continue
+			}
+			first, kept := oldest[epoch]
+			if !kept {
+				if epoch != newest {
+					keys = append(keys, o.Key) // history files too: nothing restores from this epoch
+					res.Segments++
+				}
+				continue
+			}
+			_, name, ok := parseSegmentKey(o.Key)
 			piece := false
 			if !ok {
-				if name, _, _, ok = parsePartKey(o.Key); !ok {
+				if _, name, _, _, ok = parsePartKey(o.Key); !ok {
 					continue // history files
 				}
 				piece = true
 			}
-			if piece && segComplete[name] {
+			if piece && segComplete[epoch+"/"+name] {
 				keys = append(keys, o.Key)
 				res.Segments++
 				continue
 			}
-			if oldest == nil {
-				continue
-			}
-			if _, n, ok := ParseSegmentName(name, oldest.SegmentSize); ok && n < segNo(oldest.StartLSN, oldest.SegmentSize) {
+			if _, n, ok := ParseSegmentName(name, first.SegmentSize); ok && n < segNo(first.StartLSN, first.SegmentSize) {
 				keys = append(keys, o.Key)
 				res.Segments++
 			}
 		}
 	}
-	if oldest != nil {
-		marks, err := Marks(ctx, st)
-		if err != nil {
-			return res, err
+	marks, err := Marks(ctx, st)
+	if err != nil {
+		return res, err
+	}
+	for _, mk := range marks {
+		first, kept := oldest[mk.Epoch]
+		if !kept && mk.Epoch == newest {
+			continue // a backup made later in this epoch can restore to it
 		}
-		for _, mk := range marks {
-			if mk.LSN < oldest.StopLSN {
-				keys = append(keys, markKey(mk.Name))
-				res.Marks = append(res.Marks, mk.Name)
-			}
+		if !kept || mk.LSN < first.StopLSN {
+			keys = append(keys, markKey(mk.Name))
+			res.Marks = append(res.Marks, mk.Name)
 		}
 	}
 	return res, st.remove(ctx, keys)

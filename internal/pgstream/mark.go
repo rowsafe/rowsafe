@@ -22,20 +22,30 @@ var MarkNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
 
 // MarkRecord is marks/<name>.json.
 type MarkRecord struct {
-	Name      string    `json:"name"`
-	LSN       LSN       `json:"lsn"`
-	Timeline  uint32    `json:"timeline"`
-	WALFile   string    `json:"wal_file"`
+	Name     string `json:"name"`
+	LSN      LSN    `json:"lsn"`
+	Timeline uint32 `json:"timeline"`
+	WALFile  string `json:"wal_file"`
+	// Epoch is the run of WAL that holds it (a restore to it starts from
+	// a backup of the same epoch).
+	Epoch     string    `json:"wal_epoch"`
 	CreatedAt time.Time `json:"created_at"`
 	SavedAt   time.Time `json:"saved_at"`
 }
 
 func markKey(name string) string { return marksDir + name + ".json" }
 
+// MarkWAL is what a Mark needs of the WAL stream (Shipper).
+type MarkWAL interface {
+	Epoch() string
+	// FlushTo returns once the WAL up to lsn is in the bucket.
+	FlushTo(ctx context.Context, lsn LSN) error
+}
+
 // Mark writes a restore point and returns once the WAL holding it is in the
-// bucket (flush: Shipper.FlushTo). Asked again for a Mark that is already
-// saved, it returns that one.
-func (s Source) Mark(ctx context.Context, st *Store, name string, flush func(context.Context, LSN) error) (*MarkRecord, error) {
+// bucket, checked there. Asked again for a Mark that is already saved, it
+// returns that one.
+func (s Source) Mark(ctx context.Context, st *Store, name string, wal MarkWAL) (*MarkRecord, error) {
 	if !MarkNameRE.MatchString(name) {
 		return nil, fmt.Errorf("invalid Mark name %q", name)
 	}
@@ -91,9 +101,23 @@ func (s Source) Mark(ctx context.Context, st *Store, name string, flush func(con
 	if err := tx.Commit(ctx); err != nil {
 		return &m, err
 	}
-	if err := flush(ctx, m.LSN); err != nil {
+	epoch := wal.Epoch()
+	if err := wal.FlushTo(ctx, m.LSN); err != nil {
 		return &m, fmt.Errorf("the Mark %q was made at %s but its WAL isn't confirmed in the bucket yet: %w", name, m.LSN, err)
 	}
+	// Check the bucket itself: the stream must not have moved to another
+	// epoch meanwhile, and the WAL up to the Mark must really be there.
+	if now := wal.Epoch(); now != epoch || epoch == "" {
+		return &m, fmt.Errorf("the Mark %q was made at %s, but the WAL stream started a new run meanwhile; make the Mark again", name, m.LSN)
+	}
+	segSize, err := s.segmentSize(ctx, conn)
+	if err != nil {
+		return &m, err
+	}
+	if err := VerifyWAL(ctx, st, epoch, segStart(segNo(m.LSN-1, segSize), segSize), m.LSN, m.Timeline, segSize); err != nil {
+		return &m, fmt.Errorf("the Mark %q was made at %s, but its WAL isn't in the bucket: %w", name, m.LSN, err)
+	}
+	m.Epoch = epoch
 	m.SavedAt = time.Now().UTC()
 	if err := st.putJSON(ctx, markKey(name), m); err != nil {
 		return &m, err
