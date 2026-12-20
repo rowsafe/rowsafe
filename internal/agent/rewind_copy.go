@@ -145,19 +145,28 @@ func (a *Agent) rewindCopy(ctx context.Context, db protocol.DatabaseSpec, p prot
 	if err != nil {
 		return nil, err
 	}
-	if err := a.writeConfig(db, prod); err != nil {
-		return nil, err
-	}
-	cli, err := a.repoCLI(db, p.Target.Repo)
-	if err != nil {
-		return nil, err
-	}
-	stanzas, err := cli.Info(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("Rowsafe can't reach the backup repository from this server: %w", err)
-	}
-	if err := checkBackupSet(stanzas, db.Stanza, set); err != nil {
-		return nil, err
+	var cli pgbackrest.CLI
+	if a.streamed(db) { // pgstream.go: Rowsafe's own backups
+		if p.Target.Repo == protocol.RepoSecond {
+			return nil, errStreamUnsupported("a second backup copy")
+		}
+		if _, err := a.streamBackups(db).latest(ctx); err != nil {
+			return nil, fmt.Errorf("nothing to restore from: %w", err)
+		}
+	} else {
+		if err := a.writeConfig(db, prod); err != nil {
+			return nil, err
+		}
+		if cli, err = a.repoCLI(db, p.Target.Repo); err != nil {
+			return nil, err
+		}
+		stanzas, err := cli.Info(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("Rowsafe can't reach the backup repository from this server: %w", err)
+		}
+		if err := checkBackupSet(stanzas, db.Stanza, set); err != nil {
+			return nil, err
+		}
 	}
 	dir, err := scratchDir(a.cfg.RewindDir, p.CopyID, prod.DataDirectory, "copy")
 	if err != nil {
@@ -226,13 +235,20 @@ func (a *Agent) rewindCopy(ctx context.Context, db protocol.DatabaseSpec, p prot
 		}
 	}
 
-	cli.Wrap = niceWrap()
-	tl.Printf("restoring %s into a copy at %s (backup %s)", describeTarget(p.Target), dataDir, cmp.Or(set, "picked by pgBackRest"))
-	out, err := cli.RestoreTo(ctx, pgbackrest.RestoreOptions{DataDir: dataDir, TablespaceDir: filepath.Join(dir, "tablespaces"),
-		ArchiveOff: true, Type: typ, Target: target, Exclusive: typ == "xid", Set: set, Timeline: p.Target.Timeline})
-	tl.Output("pgbackrest restore", out)
-	if err != nil {
-		return fail(err)
+	if a.streamed(db) {
+		tl.Printf("restoring %s into a copy at %s", describeTarget(p.Target), dataDir)
+		if err := a.streamBackups(db).restore(ctx, dataDir, filepath.Join(dir, "tablespaces"), p.Target, tl); err != nil {
+			return fail(err)
+		}
+	} else {
+		cli.Wrap = niceWrap()
+		tl.Printf("restoring %s into a copy at %s (backup %s)", describeTarget(p.Target), dataDir, cmp.Or(set, "picked by pgBackRest"))
+		out, err := cli.RestoreTo(ctx, pgbackrest.RestoreOptions{DataDir: dataDir, TablespaceDir: filepath.Join(dir, "tablespaces"),
+			ArchiveOff: true, Type: typ, Target: target, Exclusive: typ == "xid", Set: set, Timeline: p.Target.Timeline})
+		tl.Output("pgbackrest restore", out)
+		if err != nil {
+			return fail(err)
+		}
 	}
 	spec := scratchSpec{Name: "copy", Port: port, SocketDir: socketDir, Major: prod.Major()}
 	spec.Preload = a.scratchPreload(prod.SharedPreloadLibraries, prod.Major()) // pg_extensions.go
@@ -245,6 +261,7 @@ func (a *Agent) rewindCopy(ctx context.Context, db protocol.DatabaseSpec, p prot
 	}
 	t := pginspect.Target{SocketDir: socketDir, Port: port, User: a.cfg.PGUser, AppName: rewindAppName}
 	conn, spec, err := a.startScratchFallback(ctx, tl, spec, t, pgCtl, dir, timeout, prod.SharedPreloadLibraries)
+	_ = os.Remove(filepath.Join(dir, walGetConfigName)) // pgstream.go: restore_command's keys aren't needed once recovered
 	if err != nil {
 		if strings.Contains(err.Error(), "stopped during recovery") && typ != "name" {
 			err = fmt.Errorf("%w (if the time is after the last change that reached the backups, pick an earlier one)", err)

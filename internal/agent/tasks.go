@@ -48,6 +48,9 @@ func (a *Agent) runTask(ctx context.Context, task *protocol.Task, tl *taskLog) (
 	if err := platformRefusal(task); err != nil { // the Windows preview (platform.go)
 		return nil, err
 	}
+	if err := a.streamRefusal(task); err != nil { // pgstream.go: what Rowsafe's own PostgreSQL backups can't do yet
+		return nil, err
+	}
 	if protocol.IsStandbyTask(task.Type) {
 		return a.runStandbyTask(ctx, task, tl) // standby*.go
 	}
@@ -170,13 +173,13 @@ func (a *Agent) runTask(ctx context.Context, task *protocol.Task, tl *taskLog) (
 				return nil, err
 			}
 		}
-		if !fullPlatform() {
-			return a.adoptWindows(ctx, db, p, tl) // platform.go
+		if a.streamed(db) {
+			return runStream(a.streamAdopt(ctx, db, p, tl)) // pgstream.go
 		}
 		return a.adopt(ctx, db, p, tl)
 	case protocol.TaskCheck:
-		if !fullPlatform() {
-			return a.checkWindows(ctx, db, tl)
+		if a.streamed(db) {
+			return runStream(a.streamCheck(ctx, db, tl))
 		}
 		return a.check(ctx, db, tl)
 	case protocol.TaskBackup:
@@ -189,6 +192,9 @@ func (a *Agent) runTask(ctx context.Context, task *protocol.Task, tl *taskLog) (
 		defer a.measureSoon()
 		if p.Repo == protocol.RepoSecond {
 			return a.secondCopyBackup(ctx, db, p.Type, tl)
+		}
+		if a.streamed(db) {
+			return runStream(a.streamBackup(ctx, db, p.Type, tl))
 		}
 		return a.backup(ctx, db, p.Type, tl)
 	case protocol.TaskDrill:
@@ -204,7 +210,11 @@ func (a *Agent) runTask(ctx context.Context, task *protocol.Task, tl *taskLog) (
 		if err := json.Unmarshal(task.Params, &p); err != nil {
 			return nil, err
 		}
-		res, err := a.restorePoint(ctx, db, p, tl)
+		restorePoint := a.restorePoint
+		if a.streamed(db) {
+			restorePoint = a.streamRestorePoint
+		}
+		res, err := restorePoint(ctx, db, p, tl)
 		if err == nil {
 			a.filesMark(db.ID, p.Name) // files.go: the Mark covers the files too
 		}
@@ -268,6 +278,14 @@ func (a *Agent) runTask(ctx context.Context, task *protocol.Task, tl *taskLog) (
 		return a.runDBAdmin(ctx, task, tl, db)
 	}
 	return nil, fmt.Errorf("unsupported task type %q (agent %s)", task.Type, Version)
+}
+
+// runStream keeps a typed nil result out of the interface.
+func runStream[R any](res *R, err error) (any, error) {
+	if res == nil {
+		return nil, err
+	}
+	return res, err
 }
 
 // runRewind decodes a rewind task's params and runs it, keeping a typed nil

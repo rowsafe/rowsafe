@@ -76,6 +76,9 @@ type Agent struct {
 	// engineControl replaces the engines' ServerControl (tests).
 	engineControl ServerControl
 
+	// stream is the WAL shippers of Rowsafe's own PostgreSQL backups (pgstream.go).
+	stream streamState
+
 	// files backs up the folders that go with databases (files.go).
 	files     *filesRuntime
 	filesOnce sync.Once
@@ -226,6 +229,8 @@ func (a *Agent) ensureEnrolled(ctx context.Context) error {
 // Run heartbeats and executes tasks one at a time until ctx is cancelled.
 // It returns ErrRestartForUpdate when systemd should start another version.
 func (a *Agent) Run(ctx context.Context) error {
+	// WAL shippers (pgstream.go) stop with the agent.
+	a.streamRun(ctx)
 	if err := a.startLocalControl(ctx); err != nil { // localcontrol.go: without an account
 		return err
 	}
@@ -617,11 +622,16 @@ func (a *Agent) archiverStats(ctx context.Context) []protocol.ArchiverStats {
 	watched := append([]protocol.DatabaseSpec(nil), a.watched...)
 	a.mu.Unlock()
 	var out []protocol.ArchiverStats
+	a.stopIdleShippers(watched) // pgstream.go
 	for _, db := range watched {
 		if !isPostgres(db) {
 			if stats, ok := a.engineArchiver(ctx, db); ok {
 				out = append(out, stats)
 			}
+			continue
+		}
+		if a.streamed(db) {
+			out = append(out, a.streamArchiver(ctx, db)) // pgstream.go: WAL streams from a slot
 			continue
 		}
 		stats, err := pginspect.Archiver(ctx, a.target(db))
