@@ -221,7 +221,7 @@ Step 'A copy at the Mark, compared with production'
 if ((Run $Cli @('restore', $Name, '--to', 'before-change')) -eq 0) {
     Pass 'a copy restored to the Mark'
     $cmpErr = Join-Path $Logs 'compare.err'
-    $json = & $Cli rewind compare $Name ci_t --db postgres --json 2> $cmpErr
+    $json = & $Cli rewind compare $Name public.ci_t --db postgres --json 2> $cmpErr
     if ($LASTEXITCODE -eq 0) {
         Write-Host ($json -join "`n")
         $r = ($json -join "`n") | ConvertFrom-Json
@@ -230,6 +230,7 @@ if ((Run $Cli @('restore', $Name, '--to', 'before-change')) -eq 0) {
         Check ($t.changed -eq 50) "50 rows changed since the Mark ($($t.changed))"
         Check ($t.only_in_production -eq 500) "500 rows added since the Mark ($($t.only_in_production))"
     } else {
+        Get-Content -LiteralPath $cmpErr -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "    $_" }
         Check $false 'rowsafe rewind compare'
     }
     [void](Run $Cli @('rewind', 'drop', $Name, '--yes'))
