@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"golang.org/x/term"
 
 	"github.com/rowsafe/rowsafe/internal/agent"
 	"github.com/rowsafe/rowsafe/internal/secretstore"
@@ -31,7 +32,9 @@ func postgresRole(ctx context.Context, args []string) int {
 		fmt.Fprint(os.Stderr, postgresUsage)
 		return 2
 	}
-	fmt.Fprintf(os.Stderr, "Password of PostgreSQL's %s on port %d (used for this step only; not stored, not sent anywhere): ", *user, *port)
+	if term.IsTerminal(int(os.Stdin.Fd())) {
+		fmt.Fprintf(os.Stderr, "Password of PostgreSQL's %s on port %d (used for this step only; not stored, not sent anywhere): ", *user, *port)
+	}
 	superPW := readSecretLine()
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()

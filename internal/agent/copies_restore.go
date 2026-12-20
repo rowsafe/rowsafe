@@ -269,10 +269,9 @@ func (a *Agent) startGuardCopy(ctx context.Context, r copyRecord) error {
 		_ = os.Remove(filepath.Join(dataDir, "postmaster.pid"))
 	}
 	pgCtl := a.cfg.pgBin(r.Major, "pg_ctl")
-	args := append(niceWrap()[1:], pgCtl, "-D", dataDir, "-l", filepath.Join(r.Dir, "postgres.log"), "-w", "-t", "600", "start")
 	sctx, cancel := context.WithTimeout(ctx, 11*time.Minute)
 	defer cancel()
-	if out, err := a.runner.Run(sctx, niceWrap()[0], args...); err != nil {
+	if out, err := a.pgCtlStart(sctx, pgCtl, "-D", dataDir, "-l", filepath.Join(r.Dir, "postgres.log"), "-w", "-t", "600", "start"); err != nil {
 		return fmt.Errorf("pg_ctl start: %w: %s", err, strings.TrimSpace(string(out)))
 	}
 	conn, err := a.waitForScratch(sctx, a.guardTarget(r.Port, r.socketDir(), ""), pgCtl, dataDir, time.Now().Add(10*time.Minute))
