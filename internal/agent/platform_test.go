@@ -109,3 +109,12 @@ func TestSetupDiscoverWindows(t *testing.T) {
 		}
 	}
 }
+
+func TestConfQuoteWindowsPath(t *testing.T) {
+	if got := confQuote(`C:\ProgramData\Rowsafe\drills\task_1\socket`); got != `'C:\\ProgramData\\Rowsafe\\drills\\task_1\\socket'` {
+		t.Errorf("%s", got)
+	}
+	if got := confQuote("it's"); got != "'it''s'" {
+		t.Errorf("%s", got)
+	}
+}

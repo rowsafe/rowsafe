@@ -127,10 +127,16 @@ func drillSettings(spec scratchSpec) []drillSetting {
 	return s
 }
 
+// confQuote quotes a postgresql.conf value: backslashes are escapes there
+// (a Windows path needs each doubled) and a quote is doubled.
+func confQuote(v string) string {
+	return "'" + strings.ReplaceAll(strings.ReplaceAll(v, `\`, `\\`), "'", "''") + "'"
+}
+
 func renderSettings(settings []drillSetting) string {
 	var b strings.Builder
 	for _, s := range settings {
-		fmt.Fprintf(&b, "%s = '%s'\n", s.name, strings.ReplaceAll(s.value, "'", "''"))
+		fmt.Fprintf(&b, "%s = %s\n", s.name, confQuote(s.value))
 	}
 	return b.String()
 }
