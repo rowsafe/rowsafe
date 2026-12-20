@@ -65,6 +65,13 @@ func windowsEnvFile() string {
 // platformInit loads agent.env and the secrets into this process's
 // environment, before the configuration is read.
 func platformInit() {
+	// The agent signs in to PostgreSQL as its own role with the password in
+	// its secret store: libpq settings from the environment (an
+	// administrator's prompt, or machine-wide variables the service
+	// inherits) would point it elsewhere or send another role's password.
+	for _, k := range libpqEnv {
+		os.Unsetenv(k)
+	}
 	if data, err := os.ReadFile(windowsEnvFile()); err == nil {
 		applyEnvFile(data, os.LookupEnv, os.Setenv)
 	}
@@ -83,6 +90,11 @@ func platformInit() {
 		}
 	}
 }
+
+// libpqEnv are the environment variables libpq and pgx read.
+var libpqEnv = []string{"PGHOST", "PGHOSTADDR", "PGPORT", "PGDATABASE", "PGUSER", "PGPASSWORD", "PGPASSFILE",
+	"PGSERVICE", "PGSERVICEFILE", "PGSSLMODE", "PGSSLCERT", "PGSSLKEY", "PGSSLROOTCERT", "PGSSLPASSWORD",
+	"PGAPPNAME", "PGCONNECT_TIMEOUT", "PGOPTIONS", "PGTARGETSESSIONATTRS", "PGDATA"}
 
 // windowsCommands are the commands the agent has on Windows.
 var windowsCommands = []string{"run", "inspect", "setup", "selftest", "version", "key", "secret", "service",
