@@ -211,7 +211,7 @@ func (d discoverer) discover(ctx context.Context, t Target, now time.Time) Sourc
 func (d discoverer) file(src Source, format, path string) Source {
 	src.Format, src.Path = format, path
 	src.Status.Format, src.Status.Path = format, path
-	f, err := os.Open(path)
+	f, err := openLog(path)
 	if err != nil {
 		src.Status.Readable = false
 		src.Format = ""

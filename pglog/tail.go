@@ -94,7 +94,7 @@ func (t *fileTail) read(path string, max int) (readResult, error) {
 		res.reset = true
 	}
 	if t.f == nil {
-		f, err := os.Open(path)
+		f, err := openLog(path)
 		if err != nil {
 			return res, err
 		}
@@ -148,7 +148,7 @@ func (t *fileTail) markMatches(path string) bool {
 	f := t.f
 	if f == nil {
 		var err error
-		if f, err = os.Open(path); err != nil {
+		if f, err = openLog(path); err != nil {
 			return true
 		}
 		defer f.Close()
@@ -168,7 +168,7 @@ func (t *fileTail) reopen() {
 	if t.pos.Path == "" {
 		return
 	}
-	f, err := os.Open(t.pos.Path)
+	f, err := openLog(t.pos.Path)
 	if err != nil {
 		return
 	}
@@ -202,7 +202,7 @@ func startOffset(path string, size int64) int64 {
 	if size <= backfill {
 		return 0
 	}
-	f, err := os.Open(path)
+	f, err := openLog(path)
 	if err != nil {
 		return size
 	}
