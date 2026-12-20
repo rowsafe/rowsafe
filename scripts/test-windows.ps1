@@ -12,8 +12,10 @@
 # Builds the agent and the CLI, signs a release with a throwaway key,
 # installs it with install.ps1 -NonInteractive -From (Windows PowerShell
 # 5.1), then checks the service, access lists, the named pipe, a backup, a
-# Mark, Proof, a restored copy at the Mark (exact rows), the service's
-# recovery, and that -Uninstall leaves nothing behind.
+# Mark, Proof, a restored copy at the Mark (exact rows), the backup method
+# the agent reports, a non-ASCII name through the pipe, host metrics, the
+# PostgreSQL log across a rotation, the machine identity across restarts,
+# the service's recovery, and that -Uninstall leaves nothing behind.
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
@@ -78,18 +80,9 @@ Write-Host "    PostgreSQL $pgVersion, data in $env:PGDATA"
 Must ([int]($pgVersion -split '\.')[0] -ge 13) 'PostgreSQL 13 or newer'
 Get-ChildItem 'HKLM:\SOFTWARE\PostgreSQL\Installations' -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "    registry: $($_.PSChildName)" }
 
-$hba = Psql 'SHOW hba_file'
-$hbaAclBefore = (Get-Acl -LiteralPath $hba).Sddl
-# Take away the default replication line for 127.0.0.1, so the installer
-# has to add its own (and -Uninstall to remove it again).
-$orig = [IO.File]::ReadAllText($hba)
-$lines = $orig -split "`r?`n"
-$nl = "`n"
-if ($orig.Contains("`r`n")) { $nl = "`r`n" }
-$prepared = (($lines | ForEach-Object { if ($_ -match '^\s*host\s+replication\s+all\s+(127\.0\.0\.1/32|::1/128)\s') { "#ci# $_" } else { $_ } }) -join $nl)
-[IO.File]::WriteAllText($hba, $prepared)
-[void](Psql 'SELECT pg_reload_conf()')
-Write-Host "    pg_hba.conf without its replication lines for localhost"
+foreach ($n in 'server_encoding', 'logging_collector', 'log_destination', 'log_directory', 'log_filename') {
+    Write-Host "    $n = $(Psql "SHOW $n")"
+}
 
 # ---------------------------------------------------------------- release
 
@@ -114,6 +107,37 @@ if ($LASTEXITCODE) { throw 'signing failed' }
 Remove-Item Env:ROWSAFE_RELEASE_PRIVATE_KEY
 $installer = (Get-Content -Raw (Join-Path $Root 'scripts/install.ps1')).Replace('@RELEASE_PUBLIC_KEY@', $pub)
 [IO.File]::WriteAllText((Join-Path $Dist 'install.ps1'), $installer)
+
+# ---------------------------------------------------------------- pg_hba.conf
+
+Step "The runner's own pg_hba.conf (EDB's): what the installer would add"
+$agentExe = Join-Path $Dist 'rowsafe-agent-windows-amd64.exe'
+# RolePlan reads PostgreSQL's roles and pg_hba_file_rules only: nothing changes.
+function Role-Plan {
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { $out = @($env:PGPASSWORD | & $agentExe postgres role --plan --port 5432 --user $env:PGUSER 2>&1 | ForEach-Object { "$_" }) } finally { $ErrorActionPreference = $prev }
+    $out | ForEach-Object { Write-Host "    $_" }
+    if ($LASTEXITCODE -ne 0) { throw 'rowsafe-agent postgres role --plan failed' }
+    return ($out -join "`n")
+}
+$hba = Psql 'SHOW hba_file'
+$hbaAclBefore = (Get-Acl -LiteralPath $hba).Sddl
+(Psql "SELECT line_number || ': ' || type || ' ' || array_to_string(database, ',') || ' ' || array_to_string(user_name, ',') || ' ' || coalesce(address, '') || ' ' || coalesce(netmask, '') || ' ' || auth_method FROM pg_hba_file_rules ORDER BY line_number") -split "`n" | ForEach-Object { Write-Host "    $_" }
+$stock = Role-Plan
+Check (-not ($stock -match 'host\s+replication\s+rowsafe')) "EDB's stock pg_hba.conf lets the agent stream WAL from 127.0.0.1: no replication line to add"
+Check (-not ($stock -match 'host\s+all\s+rowsafe')) "EDB's stock pg_hba.conf lets the agent sign in from 127.0.0.1: no line to add"
+# Take away the default replication line for 127.0.0.1, so the installer
+# has to add its own (and -Uninstall to remove it again).
+$orig = [IO.File]::ReadAllText($hba)
+$lines = $orig -split "`r?`n"
+$nl = "`n"
+if ($orig.Contains("`r`n")) { $nl = "`r`n" }
+$prepared = (($lines | ForEach-Object { if ($_ -match '^\s*host\s+replication\s+all\s+(127\.0\.0\.1/32|::1/128)\s') { "#ci# $_" } else { $_ } }) -join $nl)
+[IO.File]::WriteAllText($hba, $prepared)
+[void](Psql 'SELECT pg_reload_conf()')
+Write-Host "    pg_hba.conf without its replication lines for localhost"
+Check ((Role-Plan) -match 'host\s+replication\s+rowsafe\s+127\.0\.0\.1/32') 'without them, the installer plans its own replication line for 127.0.0.1'
 
 # ---------------------------------------------------------------- the bucket
 
@@ -187,6 +211,22 @@ do {
 } while ($true)
 Must ($code -eq 0) "rowsafe status $Name (elevated): protected"
 
+Step 'The backup method the agent reports'
+$showJson = & $Cli show $Name --json 2> (Join-Path $Logs 'show.err')
+$show = ($showJson -join "`n") | ConvertFrom-Json
+$method = ''
+if ($show.PSObject.Properties['archiver'] -and $show.archiver -and $show.archiver.PSObject.Properties['backup_method']) { $method = $show.archiver.backup_method }
+Check ($method -eq 'stream') "the heartbeat says $Name is backed up with the stream method ('$method')"
+
+Step 'A non-ASCII name through the pipe and back'
+# Go writes to a console with WriteConsoleW, whatever its code page; what a
+# script captures is UTF-8, which PowerShell decodes with
+# [Console]::OutputEncoding.
+try { [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false) } catch { Write-Host "    [Console]::OutputEncoding: $($_.Exception.Message)" }
+$odd = 'caf' + [char]0x00E9 + '-' + [char]0x6570 + [char]0x636E
+$code = Run $Cli @('status', $odd)
+Check ($code -ne 0 -and (($script:Out -join "`n").Contains($odd))) "rowsafe status $($odd): refused, and the name comes back unchanged"
+
 Step 'A non-administrator cannot use the pipe'
 $user = 'rowsafe-ci-user'
 # A throwaway local account on a throwaway runner; the password is never printed.
@@ -238,6 +278,69 @@ if ((Run $Cli @('restore', $Name, '--to', 'before-change')) -eq 0) {
     Check $false "rowsafe restore $Name --to before-change"
 }
 
+# ---------------------------------------------------------------- metrics, logs
+
+Step 'Host metrics (an agent restart with ROWSAFE_METRICS_LISTEN)'
+$envFile = Join-Path $DataDir 'config\agent.env'
+$envText = [IO.File]::ReadAllText($envFile)
+if ($envText -and -not $envText.EndsWith("`n")) { $envText += "`r`n" }
+[IO.File]::WriteAllText($envFile, $envText + "ROWSAFE_METRICS_LISTEN=127.0.0.1:9188`r`n") # keeps the file's access list
+$restartAt = Get-Date
+Restart-Service -Name RowsafeAgent
+$deadline = (Get-Date).AddSeconds(90)
+do {
+    Start-Sleep -Seconds 2
+    $code = Run $Cli @('status', $Name)
+} while ($code -ne 0 -and (Get-Date) -lt $deadline)
+$took = [int]((Get-Date) - $restartAt).TotalSeconds
+Check ($code -eq 0) "rowsafe status $Name answers $($took)s after Restart-Service"
+
+function Metric([string]$text, [string]$name) {
+    $m = [regex]::Match($text, '(?m)^' + [regex]::Escape($name) + '(\{[^}]*\})?\s+(\S+)\s*$')
+    if (-not $m.Success) { return $null }
+    return [double]::Parse($m.Groups[2].Value, [Globalization.CultureInfo]::InvariantCulture)
+}
+# CPU use needs two of the agent's monitoring reports (a minute apart).
+$metrics = ''
+$deadline = (Get-Date).AddMinutes(4)
+do {
+    Start-Sleep -Seconds 15
+    try { $metrics = (Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:9188/metrics' -TimeoutSec 10).Content } catch { $metrics = '' }
+} while ($null -eq (Metric $metrics 'rowsafe_host_cpu_pct') -and (Get-Date) -lt $deadline)
+$metrics -split "`n" | Where-Object { $_ -match '^rowsafe_host_' } | ForEach-Object { Write-Host "    $_" }
+$cpu = Metric $metrics 'rowsafe_host_cpu_pct'
+$mem = Metric $metrics 'rowsafe_host_mem_used_pct'
+$memTotal = Metric $metrics 'rowsafe_host_mem_total_bytes'
+$disk = Metric $metrics 'rowsafe_host_disk_used_pct'
+Check ($null -ne $cpu -and $cpu -gt 0 -and $cpu -le 100) "CPU use from GetSystemTimes ($cpu %)"
+Check ($null -ne $mem -and $mem -gt 0 -and $mem -le 100 -and $memTotal -gt 1GB) "memory from GlobalMemoryStatusEx ($mem % of $memTotal bytes)"
+Check ($null -ne $disk -and $disk -gt 0 -and $disk -le 100) "disk use of the data directory's volume ($disk %)"
+Check ($null -eq (Metric $metrics 'rowsafe_host_swap_total_bytes')) 'no swap reported (the page file is commit charge, not swap)'
+
+Step "PostgreSQL's log, across a rotation"
+Write-Host "    current log file: $(Psql 'SELECT pg_current_logfile()')"
+function Wait-LogLine([string]$marker) {
+    $deadline = (Get-Date).AddMinutes(4)
+    do {
+        $code = Run $Cli @('logs', $Name, '--search', $marker, '--limit', '5')
+        if ($code -eq 0 -and (($script:Out -join "`n") -match [regex]::Escape($marker))) { return $true }
+        Start-Sleep -Seconds 15
+    } while ((Get-Date) -lt $deadline)
+    return $false
+}
+[void](Psql 'DO $$ BEGIN RAISE WARNING ''rowsafe-e2e-marker-1''; END $$')
+Check (Wait-LogLine 'rowsafe-e2e-marker-1') 'a warning PostgreSQL logged shows up in rowsafe logs'
+$before = Psql 'SELECT pg_current_logfile()'
+Start-Sleep -Seconds 1 # log_filename has seconds: the new file gets a new name
+[void](Psql 'SELECT pg_rotate_logfile()')
+$deadline = (Get-Date).AddSeconds(30)
+while ((Psql 'SELECT pg_current_logfile()') -eq $before -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 1 }
+$after = Psql 'SELECT pg_current_logfile()'
+Write-Host "    rotated: $before -> $after"
+Check ($after -ne $before) 'pg_rotate_logfile() started a new log file'
+[void](Psql 'DO $$ BEGIN RAISE WARNING ''rowsafe-e2e-marker-2''; END $$')
+Check (Wait-LogLine 'rowsafe-e2e-marker-2') 'after the rotation, the agent follows the new file'
+
 Step 'The service comes back after its process dies'
 $before = (Get-CimInstance Win32_Service -Filter "Name='RowsafeAgent'").ProcessId
 Stop-Process -Id $before -Force
@@ -248,6 +351,40 @@ do {
 } while (($now.State -ne 'Running' -or $now.ProcessId -eq $before) -and (Get-Date) -lt $deadline)
 Check ($now.State -eq 'Running' -and $now.ProcessId -ne $before) 'Windows restarted the agent'
 Check ((Run $Cli @('status', $Name)) -eq 0) "rowsafe status $Name after the restart"
+
+Step 'This machine (MachineGuid), at every start of the agent'
+$guid = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Cryptography' -Name MachineGuid).MachineGuid.Trim().ToLowerInvariant()
+$sum = [Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes("rowsafe-machine:machine-id:$guid"))
+$wantID = -join ($sum[0..15] | ForEach-Object { $_.ToString('x2') })
+$starts = @(Get-ChildItem -LiteralPath (Join-Path $DataDir 'logs') -Filter 'agent.log*' | Sort-Object LastWriteTime | ForEach-Object {
+        Get-Content -LiteralPath $_.FullName | Where-Object { $_ -match '"msg":"this machine"' } | ForEach-Object { $_ | ConvertFrom-Json }
+    })
+$starts | ForEach-Object { Write-Host "    machine_id=$($_.machine_id) identities=$($_.identities) took_ms=$($_.took_ms)" }
+Check ($starts.Count -ge 3) "the agent said which machine it runs on at each start ($($starts.Count))"
+Check (@($starts | Where-Object { $_.machine_id -ne $wantID }).Count -eq 0) 'the machine ID is MachineGuid, the same at every start'
+Check (@($starts | Select-Object -ExpandProperty identities -Unique).Count -le 1) 'the same identities at every start'
+$slowest = ($starts | Measure-Object -Property took_ms -Maximum).Maximum
+Check ($slowest -lt 5000) "telling the machine never held up the start (at most $slowest ms; the metadata probe stops after 2 s)"
+
+# GitHub's runners are Azure VMs whose metadata service answers: take it
+# away (a server of one's own has none) and start the agent again.
+$rule = New-NetFirewallRule -DisplayName 'rowsafe-ci: no metadata service' -Direction Outbound -RemoteAddress 169.254.169.254 -Action Block
+try {
+    Restart-Service -Name RowsafeAgent
+    $deadline = (Get-Date).AddSeconds(90)
+    do {
+        Start-Sleep -Seconds 2
+        $code = Run $Cli @('status', $Name)
+    } while ($code -ne 0 -and (Get-Date) -lt $deadline)
+    Check ($code -eq 0) "rowsafe status $Name answers after a start without a metadata service"
+} finally {
+    Remove-NetFirewallRule -InputObject $rule
+}
+$last = @(Get-Content -LiteralPath (Join-Path $DataDir 'logs\agent.log') | Where-Object { $_ -match '"msg":"this machine"' } | ForEach-Object { $_ | ConvertFrom-Json })[-1]
+Write-Host "    machine_id=$($last.machine_id) identities=$($last.identities) took_ms=$($last.took_ms)"
+if ($last.identities -match 'cloud:') { Write-Host '    (the metadata service still answered: the firewall rule did not hold)' -ForegroundColor Yellow }
+Check ($last.machine_id -eq $wantID) 'without a metadata service, the machine ID is still MachineGuid'
+Check ($last.took_ms -lt 5000) "without a metadata service, the start waited $($last.took_ms) ms for it at most"
 
 Step 'What the agent logged'
 $log = Join-Path $DataDir 'logs\agent.log'

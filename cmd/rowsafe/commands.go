@@ -405,6 +405,12 @@ func showCmd(ctx context.Context, c *client.Client, args []string) error {
 		if a.Error != "" {
 			fmt.Printf("            the agent can't read archiver stats right now: %s\n", firstLine(a.Error, 100))
 		}
+		switch a.BackupMethod {
+		case protocol.BackupMethodStream:
+			fmt.Println("Backups:    Rowsafe's own (base backups and WAL streamed by the agent)")
+		case protocol.BackupMethodPgBackRest:
+			fmt.Println("Backups:    pgBackRest")
+		}
 	}
 	fmt.Printf("Host:       %s\n", d.Hostname)
 	if in := d.Inspect; in != nil {
@@ -889,9 +895,11 @@ func proofCmd(ctx context.Context, c *client.Client, args []string) error {
 	if err != nil {
 		// One is already on its way (the first one after the first backup,
 		// or the weekly one): wait for that one instead.
-		if m := openTaskRE.FindStringSubmatch(err.Error()); m != nil && !*noWait && !*second {
-			fmt.Fprintf(os.Stderr, "A restore test of %s is already queued or running; waiting for it.\n", name)
-			return waitAndReport(ctx, c, m[1], name)
+		if !*noWait && !*second {
+			if id := openDrill(ctx, c, name, err); id != "" {
+				fmt.Fprintf(os.Stderr, "A restore test of %s is already queued or running; waiting for it.\n", name)
+				return waitAndReport(ctx, c, id, name)
+			}
 		}
 		return err
 	}
@@ -906,8 +914,47 @@ func proofCmd(ctx context.Context, c *client.Client, args []string) error {
 }
 
 // openTaskRE finds the task in "A drill task is already queued or running
-// for NAME (task_...)".
+// for NAME (task_...)" (the local control plane names it).
 var openTaskRE = regexp.MustCompile(`already queued or running.*\((task_[A-Za-z0-9]+)\)`)
+
+// openDrill is the restore test already queued or running for name when
+// creating one failed with err because of it, or "". The local control
+// plane names the task in its message; the hosted one only says there is
+// one ("a drill task is already queued or running for NAME", 409), so it
+// is looked up in the database's tasks.
+func openDrill(ctx context.Context, c *client.Client, name string, err error) string {
+	if m := openTaskRE.FindStringSubmatch(err.Error()); m != nil {
+		return m[1]
+	}
+	var ae *client.APIError
+	if !errors.As(err, &ae) || ae.Status != http.StatusConflict || !strings.Contains(strings.ToLower(ae.Msg), "already queued or running") {
+		return ""
+	}
+	tasks, lerr := c.Tasks(ctx, name, 20)
+	if lerr != nil {
+		return ""
+	}
+	// Newest first: the open one is near the top. A running one wins over
+	// one queued behind it, and a restore test of the second copy
+	// (rowsafe proof --second-copy) is a different test.
+	id := ""
+	for _, t := range tasks {
+		if t.Type != protocol.TaskDrill || (t.Status != protocol.StatusQueued && t.Status != protocol.StatusRunning) {
+			continue
+		}
+		var p protocol.DrillParams
+		if len(t.Params) > 0 && json.Unmarshal(t.Params, &p) == nil && p.Repo == protocol.RepoSecond {
+			continue
+		}
+		if t.Status == protocol.StatusRunning {
+			return t.ID
+		}
+		if id == "" {
+			id = t.ID
+		}
+	}
+	return id
+}
 
 func proofsCmd(ctx context.Context, c *client.Client, args []string) error {
 	name, err := dbArg(ctx, c, flag.NewFlagSet("proofs", flag.ContinueOnError), args)

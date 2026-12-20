@@ -65,6 +65,40 @@ func TestFileTailRotation(t *testing.T) {
 	ft.close()
 }
 
+// TestFileTailFinishesOldFileAfterRestart: PostgreSQL's logging collector
+// starts a new file under a new name (pg_rotate_logfile, log_rotation_age);
+// a reader started again from its saved position still sends the lines
+// the old file got after its last read, unless that file was rewritten.
+func TestFileTailFinishesOldFileAfterRestart(t *testing.T) {
+	dir := t.TempDir()
+	old, cur := filepath.Join(dir, "postgresql-1.log"), filepath.Join(dir, "postgresql-2.log")
+	appendFile(t, old, "one\n")
+	var ft fileTail
+	if res, err := ft.read(old, 1<<20); err != nil || string(res.data) != "one\n" {
+		t.Fatalf("first read %q %v", res.data, err)
+	}
+	saved := ft.pos
+	ft.close() // the agent stops
+	appendFile(t, old, "two\n")
+	appendFile(t, cur, "three\n")
+	again := fileTail{pos: saved}
+	res, err := again.read(cur, 1<<20)
+	if err != nil || string(res.data) != "two\nthree\n" || !res.reset {
+		t.Fatalf("after a restart and a rotation: %q reset=%v %v", res.data, res.reset, err)
+	}
+	again.close()
+
+	// The old file was rewritten under its name since: not resent.
+	rewritten := saved
+	rewritten.Mark = "uno\n" // what was read there before (one\n) changed
+	other := fileTail{pos: rewritten}
+	res, _ = other.read(cur, 1<<20)
+	if string(res.data) != "three\n" {
+		t.Fatalf("rewritten old file: %q", res.data)
+	}
+	other.close()
+}
+
 func TestFileTailBackfillAndLag(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "pg.log")

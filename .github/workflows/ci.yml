@@ -133,6 +133,7 @@ jobs:
           go test ./internal/winpg/... ./internal/pglocal/... ./internal/secretstore/... ./internal/sysx/... ./cmd/rowsafe-agent/... ./cmd/rowsafe-release/...
           go test -run 'TestPrivate' ./internal/pgstream/
           go test -run 'TestConfigFromEnvWindows' ./internal/agent/
+          go test -run 'TestFileTail' ./pglog/
       - name: Build rowsafe-agent.exe and find PostgreSQL in the registry
         shell: pwsh
         run: |

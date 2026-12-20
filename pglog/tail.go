@@ -72,6 +72,9 @@ func (t *fileTail) read(path string, max int) (readResult, error) {
 	case t.pos.Path != path || t.pos.Inode != ino:
 		// A new file: finish the old one (it may have got lines after
 		// our last read), then start the new one from its beginning.
+		if t.f == nil {
+			t.reopen() // a reader started again (an agent restart) still finishes it
+		}
 		if t.f != nil {
 			rest, _ := t.drain(max)
 			res.data = rest
@@ -91,7 +94,7 @@ func (t *fileTail) read(path string, max int) (readResult, error) {
 		res.reset = true
 	}
 	if t.f == nil {
-		f, err := os.Open(path)
+		f, err := openLog(path)
 		if err != nil {
 			return res, err
 		}
@@ -145,7 +148,7 @@ func (t *fileTail) markMatches(path string) bool {
 	f := t.f
 	if f == nil {
 		var err error
-		if f, err = os.Open(path); err != nil {
+		if f, err = openLog(path); err != nil {
 			return true
 		}
 		defer f.Close()
@@ -155,6 +158,29 @@ func (t *fileTail) markMatches(path string) bool {
 		return true
 	}
 	return string(buf) == t.pos.Mark
+}
+
+// reopen opens the file of the saved position again, when it is still
+// that file and still holds what was read: PostgreSQL's logging collector
+// starts each file under a new name, so the file a stopped agent was
+// reading is still there, with the lines written after its last read.
+func (t *fileTail) reopen() {
+	if t.pos.Path == "" {
+		return
+	}
+	f, err := openLog(t.pos.Path)
+	if err != nil {
+		return
+	}
+	fi, err := f.Stat()
+	if err != nil || inode(t.pos.Path, fi) != t.pos.Inode || fi.Size() < t.pos.Offset {
+		f.Close()
+		return
+	}
+	t.f = f
+	if !t.markMatches(t.pos.Path) {
+		t.close()
+	}
 }
 
 // drain reads what is left of the old file.
@@ -176,7 +202,7 @@ func startOffset(path string, size int64) int64 {
 	if size <= backfill {
 		return 0
 	}
-	f, err := os.Open(path)
+	f, err := openLog(path)
 	if err != nil {
 		return size
 	}
