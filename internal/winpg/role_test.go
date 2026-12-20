@@ -116,6 +116,10 @@ func TestPlanRoleIntegration(t *testing.T) {
 	if p.HBAFile == "" || (p.Method != "scram-sha-256" && p.Method != "md5") || len(p.Changes()) == 0 {
 		t.Errorf("%+v", p)
 	}
+	r, err := PlanRemove(t.Context(), conn)
+	if err != nil || r.HBAFile != p.HBAFile {
+		t.Errorf("%+v %v", r, err)
+	}
 }
 
 func TestWithoutHBALines(t *testing.T) {
