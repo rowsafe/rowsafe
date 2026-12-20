@@ -403,10 +403,28 @@ func (e *evaluator) slotFixes(minBytes int64) []protocol.FindingFix {
 	slices.SortStableFunc(slots, func(a, b protocol.ReplicationSlot) int { return cmp.Compare(*b.RetainedBytes, *a.RetainedBytes) })
 	var out []protocol.FindingFix
 	for _, s := range slots[:min(len(slots), maxSlotFixes)] {
-		out = append(out, e.dropSlotFix(s, fmt.Sprintf("The %s replication slot %s has no consumer and holds %s of change log. Dropping it lets PostgreSQL delete that log.",
-			s.Type, s.Name, Bytes(float64(*s.RetainedBytes)))))
+		why := fmt.Sprintf("The %s replication slot %s has no consumer and holds %s of change log. Dropping it lets PostgreSQL delete that log.",
+			s.Type, s.Name, Bytes(float64(*s.RetainedBytes)))
+		if s.Name == protocol.PGStreamSlot && s.Type == "physical" {
+			why = fmt.Sprintf("The slot %s is Rowsafe's own backup slot. Nothing has read it for a while (the Rowsafe agent is stopped, or this database was removed from Rowsafe), "+
+				"so it holds %s of change log. Dropping it lets PostgreSQL delete that log; if Rowsafe still backs this database up, it makes the slot again and its next full backup starts a new restore window.",
+				s.Name, Bytes(float64(*s.RetainedBytes)))
+		}
+		out = append(out, e.dropSlotFix(s, why))
 	}
 	return out
+}
+
+// ownSlotNote explains Rowsafe's own backup slot when it is among the
+// inactive slots ("" otherwise).
+func (e *evaluator) ownSlotNote() string {
+	for _, s := range e.in.Slots {
+		if !s.Active && s.Name == protocol.PGStreamSlot && s.Type == "physical" {
+			return " The slot named " + protocol.PGStreamSlot + " is Rowsafe's own backup slot: it holds the log while Rowsafe's agent isn't reading it " +
+				"(the agent is stopped, or this database was removed from Rowsafe). If Rowsafe no longer backs this database up, drop it; if it does, start the agent again."
+		}
+	}
+	return ""
 }
 
 // dropSlotFix drops an inactive replication slot; why says what it holds.
