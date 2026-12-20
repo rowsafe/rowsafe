@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/rowsafe/rowsafe/internal/dockerctl"
@@ -141,7 +140,6 @@ func (a *Agent) sidecarDataDir(ctx context.Context) string {
 
 // writable reports whether the agent may write in dir (a volume mounted
 // read-only answers EROFS).
-func writable(dir string) bool { return syscall.Access(dir, 2 /* W_OK */) == nil }
 
 // dockerRestartPorts: with the control service answering, every database
 // the agent sees lives in that one container.

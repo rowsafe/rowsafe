@@ -81,11 +81,11 @@ type PoolerConfig struct {
 
 func poolerConfigFromEnv(c *Config) error {
 	c.Pooler = PoolerConfig{
-		AllowFile: env("ROWSAFE_POOLER_ALLOW_FILE", "/etc/rowsafe/pooler-allowed"),
+		AllowFile: env("ROWSAFE_POOLER_ALLOW_FILE", defaultPath("/etc/rowsafe/pooler-allowed")),
 		Dir:       env("ROWSAFE_POOLER_DIR", filepath.Join(c.StateDir, "pooler")),
-		ResultDir: env("ROWSAFE_POOLER_RESULT_DIR", "/run/rowsafe-pooler"),
-		SocketDir: env("ROWSAFE_POOLER_SOCKET_DIR", "/var/run/postgresql"),
-		Userlist:  env("ROWSAFE_POOLER_USERLIST", "/etc/pgbouncer/userlist.txt"),
+		ResultDir: env("ROWSAFE_POOLER_RESULT_DIR", defaultPath("/run/rowsafe-pooler")),
+		SocketDir: env("ROWSAFE_POOLER_SOCKET_DIR", defaultPath("/var/run/postgresql")),
+		Userlist:  env("ROWSAFE_POOLER_USERLIST", defaultPath("/etc/pgbouncer/userlist.txt")),
 		StatsURL:  env("ROWSAFE_POOLER_STATS_URL", ""),
 		Database:  env("ROWSAFE_POOLER_DATABASE", ""),
 	}

@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/rowsafe/rowsafe/internal/pgbackrest"
@@ -71,13 +70,6 @@ func checkSpoolRoot(root string) error {
 	}
 	f.Close()
 	return os.Remove(f.Name())
-}
-
-func fileUID(info os.FileInfo) int {
-	if st, ok := info.Sys().(*syscall.Stat_t); ok {
-		return int(st.Uid)
-	}
-	return -1
 }
 
 // ensureSpoolDir creates a stanza's spool directory, private to the

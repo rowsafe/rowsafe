@@ -65,7 +65,7 @@ func (t *fileTail) read(path string, max int) (readResult, error) {
 	if err != nil {
 		return res, err
 	}
-	ino := inode(fi)
+	ino := inode(path, fi)
 	switch {
 	case t.pos.Path == "":
 		t.pos = Position{Path: path, Inode: ino, Offset: startOffset(path, fi.Size())}

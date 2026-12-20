@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/rowsafe/rowsafe/internal/permissions"
@@ -289,8 +288,7 @@ func rootOwnedExecutable(path string) bool {
 	if err != nil || !st.Mode().IsRegular() || st.Mode()&0o111 == 0 || st.Mode()&0o022 != 0 {
 		return false
 	}
-	sys, ok := st.Sys().(*syscall.Stat_t)
-	return ok && sys.Uid == 0
+	return fileUID(st) == 0
 }
 
 // readPermissionOwners reads the paired passkeys' public fields (the file

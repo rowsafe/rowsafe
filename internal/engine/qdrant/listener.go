@@ -16,8 +16,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
+
+	"github.com/rowsafe/rowsafe/internal/sysx"
 )
 
 // Before the agent sends anything secret to Qdrant on this machine (a token,
@@ -115,8 +116,8 @@ func qdrantUIDs() []int {
 	}
 	if fc, path, ok := readConfig(); ok && fc.Storage.StoragePath != "" && ownedByRoot(path) {
 		if st, err := os.Stat(fc.Storage.StoragePath); err == nil {
-			if sys, ok := st.Sys().(*syscall.Stat_t); ok {
-				uids = append(uids, int(sys.Uid))
+			if sys, ok := sysx.StatOf(st); ok {
+				uids = append(uids, int(sys.UID))
 			}
 		}
 	}
@@ -128,8 +129,8 @@ func ownedByRoot(path string) bool {
 	if err != nil || !st.Mode().IsRegular() {
 		return false
 	}
-	sys, ok := st.Sys().(*syscall.Stat_t)
-	return ok && sys.Uid == 0
+	sys, ok := sysx.StatOf(st)
+	return ok && sys.UID == 0
 }
 
 func userName(uid int) string {

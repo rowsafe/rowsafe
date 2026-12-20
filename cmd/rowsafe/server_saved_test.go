@@ -51,7 +51,11 @@ func TestServerClusterSidecar(t *testing.T) {
 	if _, _, ok := serverCluster(t.Context(), "postgres://app@postgres:5432/shop"); ok {
 		t.Error("a compose service's host is this server's outside the agent's container")
 	}
-	if serverCLI() != "sudo rowsafe" {
+	want := "sudo rowsafe"
+	if runtime.GOOS == "windows" {
+		want = "rowsafe (as administrator)"
+	}
+	if serverCLI() != want {
 		t.Errorf("serverCLI() = %q on a server", serverCLI())
 	}
 	t.Setenv("ROWSAFE_MODE", "docker-sidecar")
@@ -268,4 +272,11 @@ func TestAddProtectsOnServer(t *testing.T) {
 func localServerSock(t *testing.T) (*client.Client, string) {
 	c, _, sock := localServerAt(t)
 	return c, sock
+}
+
+func TestOpenTaskRE(t *testing.T) {
+	m := openTaskRE.FindStringSubmatch("A drill task is already queued or running for ci (task_046239kocwul)")
+	if m == nil || m[1] != "task_046239kocwul" {
+		t.Errorf("%q", m)
+	}
 }

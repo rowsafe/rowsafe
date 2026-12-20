@@ -17,9 +17,10 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
+
+	"github.com/rowsafe/rowsafe/internal/sysx"
 
 	"github.com/rowsafe/rowsafe/internal/agent"
 	"github.com/rowsafe/rowsafe/internal/objstore/fakes3"
@@ -747,7 +748,8 @@ func TestWriteSharedModes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return fi.Sys().(*syscall.Stat_t).Gid
+		st, _ := sysx.StatOf(fi)
+		return st.GID
 	}
 	want := gid(dir)
 	for _, d := range []string{"indices", "indices/abc", "indices/abc/0"} {

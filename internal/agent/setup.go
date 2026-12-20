@@ -17,6 +17,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rowsafe/rowsafe/internal/secretstore"
+
 	"github.com/rowsafe/rowsafe/internal/pginspect"
 	"github.com/rowsafe/rowsafe/protocol"
 )
@@ -65,10 +67,10 @@ func (e *ExitError) Unwrap() error { return e.Err }
 
 // NewSetup loads the agent's identity (written when the agent enrolled).
 func NewSetup(cfg Config, out, notes io.Writer) (*Setup, error) {
-	data, err := os.ReadFile(filepath.Join(cfg.StateDir, "agent.json"))
+	data, err := secretstore.ReadFile(filepath.Join(cfg.StateDir, "agent.json"), identityPurpose)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("this server is not connected to Rowsafe yet: the agent connects when it first starts " +
-			"(check it with: systemctl status rowsafe-agent)")
+		return nil, fmt.Errorf("this server is not connected to Rowsafe yet: the agent connects when it first starts "+
+			"(check it with: %s)", agentStatusCommand())
 	}
 	if err != nil {
 		return nil, err
@@ -270,6 +272,17 @@ func (s *Setup) Discover(ctx context.Context) ([]Cluster, error) {
 	}
 	hostname, _ := os.Hostname()
 
+	var out []Cluster
+	if fullPlatform() {
+		out = append(s.discoverLocalPostgres(ctx), s.discoverEngines(ctx)...)
+	} else {
+		out = s.discoverWindows(ctx) // setup_winpg.go: PostgreSQL only
+	}
+	return mergeRegistered(out, registered, hostname), nil
+}
+
+// discoverLocalPostgres finds the PostgreSQL clusters with a Unix socket.
+func (s *Setup) discoverLocalPostgres(ctx context.Context) []Cluster {
 	byPort := map[int]lsCluster{}
 	sockets, ports := findSockets(socketDirs)
 	if out, err := lsclusters(ctx); err == nil {
@@ -303,7 +316,11 @@ func (s *Setup) Discover(ctx context.Context) ([]Cluster, error) {
 		c.Unit = SystemdUnit(c.DataDir, c.Major, c.Name)
 		out = append(out, c)
 	}
-	out = append(out, s.discoverEngines(ctx)...)
+	return out
+}
+
+// mergeRegistered marks the clusters Rowsafe knows and suggests names.
+func mergeRegistered(out []Cluster, registered []protocol.SetupDatabase, hostname string) []Cluster {
 	for i := range out {
 		c := &out[i]
 		for j := range registered {
@@ -338,7 +355,7 @@ func (s *Setup) Discover(ctx context.Context) ([]Cluster, error) {
 			}
 		}
 	}
-	return out, nil
+	return out
 }
 
 // discoverEngines asks the registered engines (MySQL, ...) for their
@@ -469,7 +486,7 @@ func (s *Setup) waitTask(ctx context.Context, d protocol.SetupDatabase, timeout 
 			return d, nil
 		}
 		if time.Now().After(deadline) {
-			return d, fmt.Errorf("the Rowsafe agent hasn't finished after %s. Is it running? Check with: systemctl status rowsafe-agent", timeout)
+			return d, fmt.Errorf("the Rowsafe agent hasn't finished after %s. Is it running? Check with: %s", timeout, agentStatusCommand())
 		}
 		select {
 		case <-ctx.Done():

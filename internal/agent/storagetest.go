@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rowsafe/rowsafe/internal/secretstore"
+
 	"github.com/rowsafe/rowsafe/internal/objstore"
 	"github.com/rowsafe/rowsafe/internal/pgbackrest"
 	"github.com/rowsafe/rowsafe/internal/repoput"
@@ -231,7 +233,7 @@ func storageCredentialsForTest(ctx context.Context, cfg Config, wait time.Durati
 
 func loadState(cfg Config) (state, error) {
 	var st state
-	data, err := os.ReadFile(cfgStatePath(cfg))
+	data, err := secretstore.ReadFile(cfgStatePath(cfg), identityPurpose)
 	if err != nil {
 		return st, err
 	}

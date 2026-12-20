@@ -155,6 +155,8 @@ func (a *Agent) fingerprint(ctx context.Context) *protocol.MachineFingerprint {
 	}
 	if id := read("/etc/machine-id"); id != "" {
 		f.MachineID = hashID("machine-id", id)
+	} else if id := platformMachineID(); id != "" { // Windows: MachineGuid (machine_windows.go)
+		f.MachineID = hashID("machine-id", id)
 	}
 	if id := read("/proc/sys/kernel/random/boot_id"); id != "" {
 		f.BootID = hashID("boot", id)
@@ -559,8 +561,7 @@ func (a *Agent) machineStart(ctx context.Context, enrolled bool) error {
 // noAccount: the agent's control plane is its own, on this server
 // (internal/localcp).
 func (a *Agent) noAccount() bool {
-	_, ok := protocol.LocalSocket(a.cfg.ControlURL)
-	return ok
+	return protocol.IsLocal(a.cfg.ControlURL)
 }
 
 func (a *Agent) logHold(h *protocol.MachineHeld, cur *protocol.MachineFingerprint) {

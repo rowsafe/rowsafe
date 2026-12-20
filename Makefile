@@ -92,6 +92,10 @@ lint: check-installer
 	@# a build tag (a _windows.go counterpart); it never imports internal/agent.
 	@GOOS=windows GOARCH=amd64 $(GO) build -o /dev/null ./cmd/rowsafe || { echo "the rowsafe CLI no longer builds for Windows (see the CLI on Windows in CLAUDE.md)"; exit 1; }
 	@GOOS=windows GOARCH=amd64 $(GO) vet ./cmd/rowsafe ./local ./internal/maintenance || { echo "the rowsafe CLI's tests no longer build for Windows"; exit 1; }
+	@# The agent builds for Windows too (the preview: Unix-only code behind internal/sysx
+	@# and _windows.go counterparts; see Windows in README.md).
+	@GOOS=windows GOARCH=amd64 $(GO) vet ./... || { echo "the code no longer builds (or vets) for Windows"; exit 1; }
+	@GOOS=windows GOARCH=arm64 $(GO) build -o /dev/null ./cmd/rowsafe-agent || { echo "the agent no longer builds for windows/arm64"; exit 1; }
 	@# The agent images copy only listed folders: each one the agent needs must be listed.
 	@for d in $$($(GO) list -deps ./cmd/rowsafe-agent | sed -n 's#^github.com/rowsafe/rowsafe/\([^/]*\).*#\1#p' | sort -u); do \
 		for f in deploy/docker/agent*.Dockerfile; do \
@@ -253,7 +257,9 @@ test-action:
 	integrations/github-action/test/test-action.sh
 
 # The agent ships for linux/amd64 and linux/arm64 (the names the release
-# manifest expects); the CLI and the release tool for Linux and macOS.
+# manifest expects) and, as a preview, windows/amd64 and windows/arm64
+# (.exe); the CLI for Linux, macOS and Windows; the release tool for Linux
+# and macOS.
 openai-plugin-zip:
 	scripts/openai-plugin-zip.sh
 
@@ -268,10 +274,11 @@ dist:
 		GOOS=$$os GOARCH=$$arch $(GOBUILD) -ldflags '$(MAIN_LDFLAGS)' -o $(DIST)/rowsafe-$$os-$$arch ./cmd/rowsafe || exit 1; \
 		GOOS=$$os GOARCH=$$arch $(GOBUILD) -ldflags '$(MAIN_LDFLAGS)' -o $(DIST)/rowsafe-release-$$os-$$arch ./cmd/rowsafe-release || exit 1; \
 	done; done
-	@# The CLI on Windows (the agent and the release tool stay Unix-only).
+	@# The CLI and the agent (preview) on Windows (the release tool stays Unix-only).
 	@for arch in amd64 arm64; do \
-		echo "rowsafe windows/$$arch"; \
+		echo "rowsafe, rowsafe-agent windows/$$arch"; \
 		GOOS=windows GOARCH=$$arch $(GOBUILD) -ldflags '$(MAIN_LDFLAGS)' -o $(DIST)/rowsafe-windows-$$arch.exe ./cmd/rowsafe || exit 1; \
+		GOOS=windows GOARCH=$$arch $(GOBUILD) -ldflags '$(AGENT_LDFLAGS)' -o $(DIST)/rowsafe-agent-windows-$$arch.exe ./cmd/rowsafe-agent || exit 1; \
 	done
 
 check-release-env:
@@ -293,6 +300,10 @@ release: check-release-env
 	@# run by `sudo rowsafe-allow`) is checked like the agent itself.
 	sed 's|@RELEASE_PUBLIC_KEY@|$(RELEASE_PUBLIC_KEY)|' scripts/install.sh > $(DIST)/install.sh
 	@grep -q '@RELEASE_PUBLIC_KEY@' $(DIST)/install.sh && { echo "install.sh was not rendered" >&2; exit 1; } || true
+	@# The Windows installer (preview) checks the same signed manifest with the
+	@# same key; it is published next to install.sh, not listed in the manifest.
+	sed 's|@RELEASE_PUBLIC_KEY@|$(RELEASE_PUBLIC_KEY)|' scripts/install.ps1 > $(DIST)/install.ps1
+	@grep -q '@RELEASE_PUBLIC_KEY@' $(DIST)/install.ps1 && { echo "install.ps1 was not rendered" >&2; exit 1; } || true
 	bin/rowsafe-release manifest --version $(VERSION) --base-url $(RELEASE_BASE_URL) --dist $(DIST) > $(DIST)/manifest.json
 	bin/rowsafe-release sign --key-env ROWSAFE_RELEASE_PRIVATE_KEY $(DIST)/manifest.json
 	bin/rowsafe-release verify --public-key '$(RELEASE_PUBLIC_KEY)' $(DIST)/manifest.json $(DIST)/manifest.json.sig

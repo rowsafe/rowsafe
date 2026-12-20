@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -76,9 +77,16 @@ Usage:
                                             reaches this server over SSH (rowsafe add NAME ssh://HOST)
   rowsafe-agent version
 
+Windows (preview; as an administrator):
+  rowsafe-agent service install|uninstall|start|stop|status
+                                            the RowsafeAgent Windows service
+  rowsafe-agent secret set|delete|has NAME  the agent's secrets on this server (DPAPI); set reads
+                                            standard input, never an argument
+
 Runs as the postgres OS user. Configuration comes from the environment,
 normally /etc/rowsafe/agent.env; see https://rowsafe.sh/docs/reference/agent-configuration. In Docker, see
-https://rowsafe.sh/docs/guides/docker.
+https://rowsafe.sh/docs/guides/docker. On Windows it runs as the service
+NT SERVICE\RowsafeAgent, with %ProgramData%\Rowsafe\config\agent.env.
 `
 
 func main() {
@@ -92,10 +100,16 @@ func main() {
 	if filepath.Base(os.Args[0]) == "rowsafe-permissions" { // root's copy (permissions.go)
 		os.Exit(permissionsCmd(ctx, os.Args[1:]))
 	}
+	platformInit() // Windows: agent.env and the secret store (platform_windows.go)
+	if code, ok := platformCommand(ctx, os.Args[1], os.Args[2:]); ok {
+		os.Exit(code)
+	}
 	var err error
 	switch os.Args[1] {
 	case "run":
-		err = run(ctx)
+		if err = run(ctx); errors.Is(err, errRestart) {
+			err = nil // the service manager starts the agent again
+		}
 	case "inspect":
 		err = inspect(ctx, os.Args[2:])
 	case "setup":
@@ -171,22 +185,29 @@ func run(ctx context.Context) error {
 	if err := cfg.ValidateRepo(); err != nil {
 		return err
 	}
-	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
-	logger.Info("rowsafe-agent starting", "version", agent.Version, "control_url", cfg.ControlURL, "mode", cfg.Mode)
+	logger := slog.New(slog.NewJSONHandler(logOutput(cfg), nil)) // Windows: a log file too (platform_windows.go)
+	logger.Info("rowsafe-agent starting", "version", agent.Version, "control_url", cfg.ControlURL, "mode", cfg.Mode, "platform", release.Platform())
 	err = agent.New(cfg, logger).Run(ctx)
 	if errors.Is(err, agent.ErrRestartForUpdate) {
-		// Exit cleanly; systemd (Restart=always) starts the newly linked version.
-		logger.Info("exiting so systemd can start the new agent version")
-		return nil
+		// Exit cleanly; systemd (Restart=always) starts the newly linked
+		// version (Windows: the service's recovery actions start the new binary).
+		logger.Info("exiting so " + serviceManager + " can start the new agent version")
+		return fmt.Errorf("%w: a new agent version", errRestart)
 	}
 	if errors.Is(err, agent.ErrMachineHold) || errors.Is(err, agent.ErrMachineRelease) {
 		// systemd (Restart=always) starts the agent again, held or not
 		// (internal/agent/machine.go).
-		logger.Info("exiting so systemd starts the agent again", "reason", err.Error())
-		return nil
+		logger.Info("exiting so "+serviceManager+" starts the agent again", "reason", err.Error())
+		return fmt.Errorf("%w: %v", errRestart, err)
 	}
 	return err
 }
+
+// errRestart: run stopped so that the service manager starts the agent
+// again (an update, a machine hold). Exit 0 under systemd (Restart=always);
+// a failure for the Windows service manager, whose recovery actions start
+// it again.
+var errRestart = errors.New("restarting")
 
 // otherEnginesOnly: this server has no PostgreSQL to back up (no server
 // binaries), so pgBackRest isn't needed.
@@ -229,8 +250,9 @@ func selftest(ctx context.Context) int {
 			check("second copy settings", cfg.Repo2.ValidateAs("ROWSAFE_REPO2_"))
 		}
 		// pgBackRest backs up PostgreSQL; a server with only other engines
-		// (SQLite files, MongoDB, ClickHouse) runs without it.
-		if _, err := os.Stat(cfg.PgBackRestBin); err == nil || len(agent.WatchedTargets(cfg)) > 0 || !otherEnginesOnly() {
+		// (SQLite files, MongoDB, ClickHouse) runs without it, and so does
+		// the Windows preview (no backups there yet).
+		if _, err := os.Stat(cfg.PgBackRestBin); runtime.GOOS != "windows" && (err == nil || len(agent.WatchedTargets(cfg)) > 0 || !otherEnginesOnly()) {
 			check("pgbackrest", exec.CommandContext(ctx, cfg.PgBackRestBin, "version").Run())
 		}
 		check("control plane", agent.CheckControlPlane(ctx, cfg))
@@ -276,8 +298,8 @@ func health() int {
 func inspect(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("inspect", flag.ExitOnError)
 	port := fs.Int("port", 5432, "Postgres port")
-	socketDir := fs.String("socket-dir", "/var/run/postgresql", "Unix socket directory")
-	user := fs.String("user", "postgres", "database role")
+	socketDir := fs.String("socket-dir", defaultSocketDir, "Unix socket directory (Windows: 127.0.0.1)")
+	user := fs.String("user", defaultPGUser, "database role")
 	fs.Parse(args)
 	res, err := pginspect.Inspect(ctx, pginspect.Target{SocketDir: *socketDir, Port: *port, User: *user})
 	if err != nil {
@@ -323,7 +345,9 @@ func storage(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	return agent.StorageTest(ctx, cfg, os.Stdout, *wait, *own)
+	// Rowsafe's own PostgreSQL backups (the stream method, Windows) use
+	// the agent's S3 client too.
+	return agent.StorageTest(ctx, cfg, os.Stdout, *wait, *own || cfg.PGBackupMethod == agent.PGBackupStream)
 }
 
 // storagePut is rowsafe-agent storage put NAME: stdin becomes NAME in the

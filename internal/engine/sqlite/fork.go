@@ -10,8 +10,9 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
+
+	"github.com/rowsafe/rowsafe/internal/sysx"
 
 	"github.com/rowsafe/rowsafe/internal/agent"
 	"github.com/rowsafe/rowsafe/protocol"
@@ -97,7 +98,7 @@ func cloneDirProblem(dir string) string {
 	if fs := networkFS(dir); fs != "" {
 		return "it is on a network filesystem (" + fs + "), where SQLite's locking isn't reliable"
 	}
-	if err := syscall.Access(dir, 0x2|0x1); err != nil { // W_OK|X_OK
+	if err := sysx.Access(dir, 0x2|0x1); err != nil { // W_OK|X_OK
 		return "the agent can't write in it: run the Rowsafe installer again with --sqlite-clone-dir " + dir
 	}
 	return ""
@@ -411,8 +412,8 @@ func clearOwnTemp(tmp string) error {
 		if err != nil {
 			return err
 		}
-		st, ok := fi.Sys().(*syscall.Stat_t)
-		if !fi.Mode().IsRegular() || !ok || int(st.Uid) != os.Geteuid() {
+		st, ok := sysx.StatOf(fi)
+		if !fi.Mode().IsRegular() || !ok || int(st.UID) != os.Geteuid() {
 			return fmt.Errorf("%s is in the way and isn't Rowsafe's: remove it, then clone again", p)
 		}
 		if err := os.Remove(p); err != nil {

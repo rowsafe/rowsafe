@@ -13,8 +13,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
+
+	"github.com/rowsafe/rowsafe/internal/sysx"
 )
 
 // Before the agent opens a connection to Meilisearch on this machine (and
@@ -125,8 +126,8 @@ func ownerUID(path string) int {
 	if err != nil {
 		return -1
 	}
-	if sys, ok := st.Sys().(*syscall.Stat_t); ok {
-		return int(sys.Uid)
+	if sys, ok := sysx.StatOf(st); ok {
+		return int(sys.UID)
 	}
 	return -1
 }

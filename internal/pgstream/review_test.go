@@ -240,7 +240,7 @@ func TestFetchWALPiecesReplacedWhileReading(t *testing.T) {
 }
 
 // #7: every file and directory this package writes goes through
-// private.go, the one place the Windows agent restricts with ACLs.
+// private*.go, the one place the Windows agent restricts with ACLs.
 func TestPrivateFilesGoThroughOneHelper(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	if err != nil {
@@ -248,7 +248,7 @@ func TestPrivateFilesGoThroughOneHelper(t *testing.T) {
 	}
 	banned := map[string]bool{"WriteFile": true, "OpenFile": true, "Create": true, "Mkdir": true, "MkdirAll": true, "Chmod": true, "CreateTemp": true, "MkdirTemp": true}
 	for _, f := range files {
-		if f == "private.go" || strings.HasSuffix(f, "_test.go") {
+		if strings.HasPrefix(f, "private") || strings.HasSuffix(f, "_test.go") {
 			continue
 		}
 		file, err := parser.ParseFile(token.NewFileSet(), f, nil, 0)

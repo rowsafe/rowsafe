@@ -16,6 +16,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/rowsafe/rowsafe/internal/sysx"
+
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 
@@ -181,7 +183,7 @@ func (s scratch) pid() int {
 			return 0
 		}
 		// No /proc (not Linux): trust a live process.
-		if syscall.Kill(pid, 0) != nil {
+		if sysx.Kill(pid, 0) != nil {
 			return 0
 		}
 		return pid
@@ -204,7 +206,7 @@ func (s scratch) stop() error {
 		_ = c.Database("admin").RunCommand(ctx, bson.D{{Key: "shutdown", Value: 1}, {Key: "force", Value: true}}).Err()
 		disconnect(c)
 	} else {
-		_ = syscall.Kill(pid, syscall.SIGTERM)
+		_ = sysx.Kill(pid, syscall.SIGTERM)
 	}
 	for range 60 {
 		if s.pid() == 0 {
@@ -212,7 +214,7 @@ func (s scratch) stop() error {
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
-	_ = syscall.Kill(pid, syscall.SIGKILL)
+	_ = sysx.Kill(pid, syscall.SIGKILL)
 	time.Sleep(time.Second)
 	if s.pid() != 0 {
 		return fmt.Errorf("the scratch MongoDB server (pid %d) didn't stop", pid)

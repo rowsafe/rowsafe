@@ -887,6 +887,12 @@ func proofCmd(ctx context.Context, c *client.Client, args []string) error {
 	}
 	t, err := c.CreateTask(ctx, name, protocol.TaskDrill, params)
 	if err != nil {
+		// One is already on its way (the first one after the first backup,
+		// or the weekly one): wait for that one instead.
+		if m := openTaskRE.FindStringSubmatch(err.Error()); m != nil && !*noWait && !*second {
+			fmt.Fprintf(os.Stderr, "A restore test of %s is already queued or running; waiting for it.\n", name)
+			return waitAndReport(ctx, c, m[1], name)
+		}
 		return err
 	}
 	if *noWait {
@@ -898,6 +904,10 @@ func proofCmd(ctx context.Context, c *client.Client, args []string) error {
 	}
 	return waitAndReport(ctx, c, t.ID, name)
 }
+
+// openTaskRE finds the task in "A drill task is already queued or running
+// for NAME (task_...)".
+var openTaskRE = regexp.MustCompile(`already queued or running.*\((task_[A-Za-z0-9]+)\)`)
 
 func proofsCmd(ctx context.Context, c *client.Client, args []string) error {
 	name, err := dbArg(ctx, c, flag.NewFlagSet("proofs", flag.ContinueOnError), args)

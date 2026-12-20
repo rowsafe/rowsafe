@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/rowsafe/rowsafe/internal/pginspect"
+	"github.com/rowsafe/rowsafe/internal/pglocal"
 	"github.com/rowsafe/rowsafe/internal/pgstream"
 	"github.com/rowsafe/rowsafe/protocol"
 )
@@ -110,11 +111,10 @@ func (a *Agent) streamRefusal(task *protocol.Task) error {
 // user as everything else, with a replication connection beside.
 func (a *Agent) streamSource(db protocol.DatabaseSpec) (pgstream.Source, error) {
 	t := a.target(db)
-	cfg, err := pgx.ParseConfig("")
+	cfg, err := pglocal.Config(t.SocketDir, t.Port, t.User, "postgres")
 	if err != nil {
 		return pgstream.Source{}, err
 	}
-	cfg.Host, cfg.Port, cfg.User, cfg.Database = t.SocketDir, uint16(t.Port), t.User, "postgres"
 	cfg.RuntimeParams["application_name"] = "rowsafe-agent"
 	return pgstream.Source{Conn: cfg}, nil
 }

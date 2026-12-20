@@ -25,6 +25,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/rowsafe/rowsafe/internal/sysx"
+
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -528,7 +530,7 @@ func (s scratch) start(ctx context.Context) error {
 		cmd.Env = append(cmd.Env, "LD_LIBRARY_PATH="+strings.Join(libs, ":"))
 	}
 	cmd.Stdout, cmd.Stderr = logf, logf
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.SysProcAttr = sysx.NewProcessGroup()
 	if err := cmd.Start(); err != nil {
 		logf.Close()
 		return fmt.Errorf("starting a temporary OpenSearch: %w", err)
@@ -624,15 +626,15 @@ func (s scratch) stop() {
 	if !s.ownsPID(st.PID) {
 		return
 	}
-	_ = syscall.Kill(-st.PID, syscall.SIGTERM)
+	_ = sysx.Kill(-st.PID, syscall.SIGTERM)
 	for range 60 {
-		if syscall.Kill(st.PID, 0) != nil {
+		if sysx.Kill(st.PID, 0) != nil {
 			break
 		}
 		time.Sleep(time.Second)
 	}
-	if syscall.Kill(st.PID, 0) == nil {
-		_ = syscall.Kill(-st.PID, syscall.SIGKILL)
+	if sysx.Kill(st.PID, 0) == nil {
+		_ = sysx.Kill(-st.PID, syscall.SIGKILL)
 	}
 	st.PID = 0
 	_ = saveJSONFile(s.statePath(), st)
@@ -643,7 +645,7 @@ func (s scratch) stop() {
 func (s scratch) ownsPID(pid int) bool {
 	data, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "environ"))
 	if err != nil {
-		return syscall.Kill(pid, 0) == nil && procMissing()
+		return sysx.Kill(pid, 0) == nil && procMissing()
 	}
 	return strings.Contains(string(data), "OPENSEARCH_PATH_CONF="+s.confDir())
 }

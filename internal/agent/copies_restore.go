@@ -23,6 +23,7 @@ import (
 
 	"github.com/rowsafe/rowsafe/internal/pgbackrest"
 	"github.com/rowsafe/rowsafe/internal/pginspect"
+	"github.com/rowsafe/rowsafe/internal/pglocal"
 	"github.com/rowsafe/rowsafe/protocol"
 )
 
@@ -202,11 +203,10 @@ func copyConnect(ctx context.Context, t pginspect.Target, dbname string) (*pgx.C
 		defer cancel()
 		return pgx.ConnectConfig(cctx, cfg)
 	}
-	cfg, err := pgx.ParseConfig("")
+	cfg, err := pglocal.Config(t.SocketDir, t.Port, t.User, dbname)
 	if err != nil {
 		return nil, err
 	}
-	cfg.Host, cfg.Port, cfg.User, cfg.Database = t.SocketDir, uint16(t.Port), t.User, dbname
 	cfg.RuntimeParams["application_name"] = copyAppName
 	cfg.RuntimeParams["default_transaction_read_only"] = "off"
 	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -269,10 +269,9 @@ func (a *Agent) startGuardCopy(ctx context.Context, r copyRecord) error {
 		_ = os.Remove(filepath.Join(dataDir, "postmaster.pid"))
 	}
 	pgCtl := a.cfg.pgBin(r.Major, "pg_ctl")
-	args := append(niceWrap()[1:], pgCtl, "-D", dataDir, "-l", filepath.Join(r.Dir, "postgres.log"), "-w", "-t", "600", "start")
 	sctx, cancel := context.WithTimeout(ctx, 11*time.Minute)
 	defer cancel()
-	if out, err := a.runner.Run(sctx, niceWrap()[0], args...); err != nil {
+	if out, err := a.pgCtlStart(sctx, pgCtl, "-D", dataDir, "-l", filepath.Join(r.Dir, "postgres.log"), "-w", "-t", "600", "start"); err != nil {
 		return fmt.Errorf("pg_ctl start: %w: %s", err, strings.TrimSpace(string(out)))
 	}
 	conn, err := a.waitForScratch(sctx, a.guardTarget(r.Port, r.socketDir(), ""), pgCtl, dataDir, time.Now().Add(10*time.Minute))

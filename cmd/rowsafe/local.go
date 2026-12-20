@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -253,6 +254,12 @@ func localArgs(args []string, loggedIn bool) (db *localDB, rest []string, ok boo
 // account, when it runs here: url "" when it doesn't. want is ROWSAFE_URL
 // ("" or a unix:// URL to use; another URL is not local).
 func localControl(want string) (url string, err error) {
+	if name, ok := protocol.LocalPipe(want); ok || (want == "" && runtime.GOOS == "windows") {
+		if !ok {
+			name = protocol.LocalPipeName
+		}
+		return localPipeControl(name, want != "") // local_pipe_windows.go
+	}
 	sock := protocol.LocalSocketPath
 	if want != "" {
 		var ok bool

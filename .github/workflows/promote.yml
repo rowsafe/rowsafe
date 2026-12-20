@@ -1,6 +1,7 @@
 # Points a channel (what `curl https://rowsafe.sh/install | sh` installs) at
 # an already published release, and publishes that release's rendered
-# installer as https://releases.rowsafe.sh/install.sh. Run it once a release
+# installer as https://releases.rowsafe.sh/install.sh (and the Windows
+# installer, preview, as /install.ps1). Run it once a release
 # has rolled out to 100% of agents. See docs/releases.md.
 #
 # Promoting to stable also adds the release's .debs to the APT repository
@@ -66,6 +67,13 @@ jobs:
             aws s3 cp "s3://$BUCKET/agent/$VERSION/install.sh" "s3://$BUCKET/install.sh" \
               --endpoint-url "$R2_ENDPOINT" --content-type "text/x-shellscript; charset=utf-8" \
               --cache-control "public, max-age=300" --only-show-errors
+            # The Windows installer (preview), from releases that have one.
+            if aws s3api head-object --endpoint-url "$R2_ENDPOINT" --bucket "$BUCKET" \
+                --key "agent/$VERSION/install.ps1" >/dev/null 2>&1; then
+              aws s3 cp "s3://$BUCKET/agent/$VERSION/install.ps1" "s3://$BUCKET/install.ps1" \
+                --endpoint-url "$R2_ENDPOINT" --content-type "text/plain; charset=utf-8" \
+                --cache-control "public, max-age=300" --only-show-errors
+            fi
           fi
 
       - name: Check what new installs get

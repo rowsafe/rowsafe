@@ -22,6 +22,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/rowsafe/rowsafe/internal/sysx"
+
 	"crypto/rand"
 	"crypto/tls"
 	"net/http"
@@ -380,7 +382,7 @@ func (s scratch) pid() int {
 			return 0
 		}
 		// No /proc (not Linux): trust a live process.
-		if syscall.Kill(pid, 0) != nil {
+		if sysx.Kill(pid, 0) != nil {
 			return 0
 		}
 		return pid
@@ -397,14 +399,14 @@ func (s scratch) stop() error {
 	if pid == 0 {
 		return nil
 	}
-	_ = syscall.Kill(pid, syscall.SIGTERM)
+	_ = sysx.Kill(pid, syscall.SIGTERM)
 	for range 120 {
 		if s.pid() == 0 {
 			return nil
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
-	_ = syscall.Kill(pid, syscall.SIGKILL)
+	_ = sysx.Kill(pid, syscall.SIGKILL)
 	time.Sleep(time.Second)
 	if s.pid() != 0 {
 		return fmt.Errorf("the temporary ClickHouse server (pid %d) didn't stop", pid)

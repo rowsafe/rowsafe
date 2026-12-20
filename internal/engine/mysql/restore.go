@@ -17,6 +17,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/rowsafe/rowsafe/internal/sysx"
+
 	"github.com/rowsafe/rowsafe/internal/agent"
 	"github.com/rowsafe/rowsafe/protocol"
 )
@@ -709,7 +711,7 @@ func (s *server) startScratchWith(ctx context.Context, dir string, m manifest, m
 func (sc *scratch) start() error {
 	cmd := exec.Command(sc.Args[0], sc.Args[1:]...)
 	cmd.Dir = sc.Dir
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.SysProcAttr = sysx.NewProcessGroup()
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("starting the private server: %w", err)
 	}
@@ -726,7 +728,7 @@ func (sc *scratch) alive() bool {
 	if sc.PID <= 0 {
 		return false
 	}
-	return syscall.Kill(sc.PID, 0) == nil && !zombie(sc.PID) && sc.owns(sc.PID)
+	return sysx.Kill(sc.PID, 0) == nil && !zombie(sc.PID) && sc.owns(sc.PID)
 }
 
 // owns reports whether process pid is this private server: one this agent
@@ -839,7 +841,7 @@ func (sc *scratch) stop(ctx context.Context) {
 			continue // nobody asked it to stop (it checks accounts now, after a replay): SIGTERM at once
 		}
 		if sig != 0 {
-			_ = syscall.Kill(sc.PID, sig)
+			_ = sysx.Kill(sc.PID, sig)
 		}
 		for range 60 {
 			if !sc.alive() {
@@ -945,11 +947,11 @@ func dirSize(dir string) int64 {
 
 // freeBytes is the free space on dir's filesystem.
 func freeBytes(dir string) (int64, error) {
-	var st syscall.Statfs_t
-	if err := syscall.Statfs(dir, &st); err != nil {
+	u, err := sysx.DiskUsage(dir)
+	if err != nil {
 		return 0, err
 	}
-	return int64(st.Bavail) * int64(st.Bsize), nil
+	return int64(u.Avail), nil
 }
 
 // checkSpace refuses a restore that can't fit (1.3 x the data + 1 GiB).

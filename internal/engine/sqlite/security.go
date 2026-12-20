@@ -13,6 +13,8 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/rowsafe/rowsafe/internal/sysx"
+
 	"github.com/rowsafe/rowsafe/internal/agent"
 	"github.com/rowsafe/rowsafe/internal/sqliteroot"
 	"github.com/rowsafe/rowsafe/protocol"
@@ -91,11 +93,11 @@ func (o *owners) group(id uint32) string {
 // access describes one file's permissions.
 func (o *owners) access(p string, fi os.FileInfo) protocol.SQLiteFileAccess {
 	a := protocol.SQLiteFileAccess{Path: p, Mode: uint32(fi.Mode().Perm())}
-	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+	if st, ok := sysx.StatOf(fi); ok {
 		a.Mode = uint32(st.Mode) & 0o7777
-		a.Owner, a.Group = o.user(st.Uid), o.group(st.Gid)
+		a.Owner, a.Group = o.user(st.UID), o.group(st.GID)
 		me := os.Geteuid()
-		a.Mine = me == 0 || uint32(me) == st.Uid
+		a.Mine = me == 0 || uint32(me) == st.UID
 	}
 	return a
 }
@@ -191,7 +193,7 @@ func uniq(xs ...string) []string {
 
 // hasSQLiteHeader reads a file's first bytes (never following a link).
 func hasSQLiteHeader(p string) bool {
-	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	f, err := os.OpenFile(p, os.O_RDONLY|sysx.ONoFollow|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return false
 	}

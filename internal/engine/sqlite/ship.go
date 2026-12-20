@@ -12,8 +12,9 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
+
+	"github.com/rowsafe/rowsafe/internal/sysx"
 
 	"github.com/ncruces/go-sqlite3"
 
@@ -415,7 +416,7 @@ func (s *shipper) changedFile() string {
 }
 
 func fileID(fi os.FileInfo) (uint64, uint64) {
-	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+	if st, ok := sysx.StatOf(fi); ok {
 		return uint64(st.Dev), uint64(st.Ino)
 	}
 	return 0, 0

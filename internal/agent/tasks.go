@@ -45,6 +45,9 @@ func (l *taskLog) String() string {
 }
 
 func (a *Agent) runTask(ctx context.Context, task *protocol.Task, tl *taskLog) (any, error) {
+	if err := platformRefusal(task); err != nil { // the Windows preview (platform.go)
+		return nil, err
+	}
 	if err := a.streamRefusal(task); err != nil { // pgstream.go: what Rowsafe's own PostgreSQL backups can't do yet
 		return nil, err
 	}

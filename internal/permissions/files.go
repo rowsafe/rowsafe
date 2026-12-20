@@ -7,24 +7,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"syscall"
-)
-
-const (
-	oNoFollow = syscall.O_NOFOLLOW
-	oNonBlock = syscall.O_NONBLOCK
 )
 
 // trustedUID is root; tests run as themselves.
 var trustedUID = 0
-
-func ownerOf(st fs.FileInfo) (int, bool) {
-	sys, ok := st.Sys().(*syscall.Stat_t)
-	if !ok {
-		return 0, false
-	}
-	return int(sys.Uid), true
-}
 
 // checkRootFileInfo: owned by root and writable by nobody else.
 func checkRootFileInfo(path string, st fs.FileInfo) error {

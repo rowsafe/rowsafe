@@ -16,6 +16,9 @@ import (
 // setup` and the rowsafe CLI on this server reach it on that socket. It
 // keeps its state next to the socket and stops with the agent.
 func (a *Agent) startLocalControl(ctx context.Context) error {
+	if name, ok := protocol.LocalPipe(a.cfg.ControlURL); ok {
+		return a.startLocalControlPipe(ctx, name)
+	}
 	sock, ok := protocol.LocalSocket(a.cfg.ControlURL)
 	if !ok {
 		return nil
@@ -46,4 +49,24 @@ func (a *Agent) startLocalControl(ctx context.Context) error {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+}
+
+// startLocalControlPipe is startLocalControl on Windows: the named pipe
+// npipe://NAME, the state in the agent's state folder (open only to
+// SYSTEM, Administrators and the service).
+func (a *Agent) startLocalControlPipe(ctx context.Context, name string) error {
+	srv, err := localcp.Open(a.cfg.StateDir, a.log.With("component", "local-control"))
+	if err != nil {
+		return fmt.Errorf("the control plane without an account: %w", err)
+	}
+	l, err := localcp.ListenPipe(name)
+	if err != nil {
+		return fmt.Errorf("the control plane without an account: %w", err)
+	}
+	go func() {
+		if err := srv.ServeListener(ctx, l, protocol.PipePath(name)); err != nil {
+			a.log.Error("the control plane without an account stopped", "err", err)
+		}
+	}()
+	return nil
 }

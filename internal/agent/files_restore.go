@@ -14,7 +14,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -1045,7 +1044,7 @@ func plainTree(tree string) (links int, err error) {
 				return err
 			}
 		}
-		if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Nlink > 1 {
+		if nlinkOf(info) > 1 {
 			return breakHardLink(p, info)
 		}
 		return nil

@@ -13,8 +13,9 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
+
+	"github.com/rowsafe/rowsafe/internal/sysx"
 
 	"github.com/rowsafe/rowsafe/internal/agent"
 	"github.com/rowsafe/rowsafe/internal/objstore"
@@ -714,7 +715,7 @@ type targetState struct {
 }
 
 // writable reports whether the agent may write into dir.
-func writable(dir string) bool { return syscall.Access(dir, 0x2|0x1) == nil } // W_OK|X_OK
+func writable(dir string) bool { return sysx.Access(dir, 0x2|0x1) == nil } // W_OK|X_OK
 
 // errNotWritable: the snapshot folder isn't the agent's to write into.
 func errNotWritable(dir string) error {
@@ -1348,8 +1349,8 @@ func writeShared(dir, rel string, src io.Reader) error {
 	gid := -1
 	if fi, err := os.Stat(dir); err != nil {
 		return err
-	} else if st, ok := fi.Sys().(*syscall.Stat_t); ok {
-		gid = int(st.Gid)
+	} else if st, ok := sysx.StatOf(fi); ok {
+		gid = int(st.GID)
 	}
 	parts := strings.Split(rel, "/")
 	p := dir

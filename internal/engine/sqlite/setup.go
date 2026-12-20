@@ -9,8 +9,9 @@ import (
 	"os/user"
 	"path/filepath"
 	"strconv"
-	"syscall"
 	"time"
+
+	"github.com/rowsafe/rowsafe/internal/sysx"
 
 	"github.com/rowsafe/rowsafe/internal/agent"
 	"github.com/rowsafe/rowsafe/protocol"
@@ -65,8 +66,8 @@ func FileStatus(ctx context.Context, path string) Status {
 	if h.WAL {
 		st.Journal = "wal"
 	}
-	if s, ok := fi.Sys().(*syscall.Stat_t); ok {
-		st.Owner = lookupUser(s.Uid) + ":" + lookupGroup(s.Gid)
+	if s, ok := sysx.StatOf(fi); ok {
+		st.Owner = lookupUser(s.UID) + ":" + lookupGroup(s.GID)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()

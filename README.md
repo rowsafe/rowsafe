@@ -39,6 +39,19 @@ sudo rowsafe upgrade shop --to 18         # a new PostgreSQL major: a test on a 
 
 Every engine above, with nothing sent to Rowsafe: continuous backups to your own bucket (encrypted on the server, with a passphrase only you have), Marks, a weekly restore test, restore to any second (or rewind the whole database, with undo), a second copy, alerts, Pulse with history, logs, security fixes, file backups, standbys and Prometheus metrics. From your laptop or an AI agent, over SSH: `rowsafe add shop ssh://root@db1`. All of it: [Rowsafe on your server](https://rowsafe.sh/docs/guides/no-account-server).
 
+### Windows servers (preview)
+
+PostgreSQL 13+ on Windows Server 2019 or newer (x64, ARM64), free and without an account. In a PowerShell opened as Administrator:
+
+```powershell
+irm https://rowsafe.sh/install.ps1 | iex
+rowsafe status shop    # from a prompt opened as Administrator; mark, backups, proofs, restore work the same
+```
+
+The installer checks the release's signature, finds PostgreSQL, asks for its superuser password once (hidden, never stored or sent) to set up Rowsafe's own role, asks for your S3-compatible bucket (keys and passphrase kept on the server with DPAPI), shows the plan, and after your yes runs the agent as the `RowsafeAgent` service, takes the first backup and restore-tests it.
+
+Works today: continuous backups to your bucket (encrypted on the server), restore to any second, Marks, the weekly restore test, restored copies, Pulse (monitoring, findings and fixes, slow queries, index advice, logs, security checks) and Databases & users. Not yet: backups to a folder or Rowsafe Storage, rewind in place and bringing back rows, restarts from Rowsafe, standbys, pooling, file backups, upgrades, self-updates (run the installer again), other engines. Connecting to the dashboard: `-Token rse_...` (preview).
+
 ## From your laptop
 
 On a database you can connect to (managed ones too):

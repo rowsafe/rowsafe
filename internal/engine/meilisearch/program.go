@@ -5,7 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"syscall"
+
+	"github.com/rowsafe/rowsafe/internal/sysx"
 )
 
 // The agent runs the server's Meilisearch program for temporary instances
@@ -64,11 +65,11 @@ func rootOnly(path string) error {
 	if err != nil {
 		return err
 	}
-	sys, ok := st.Sys().(*syscall.Stat_t)
+	sys, ok := sysx.StatOf(st)
 	if !ok {
 		return errors.New("can't read its owner")
 	}
-	if sys.Uid != 0 {
+	if sys.UID != 0 {
 		return fmt.Errorf("%s isn't owned by root", path)
 	}
 	if st.Mode()&os.ModeSymlink == 0 && st.Mode().Perm()&0o022 != 0 {

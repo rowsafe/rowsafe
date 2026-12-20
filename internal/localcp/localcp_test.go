@@ -334,3 +334,31 @@ func TestRegisterSocketDir(t *testing.T) {
 		t.Fatalf("a relative socket directory: %d", code)
 	}
 }
+
+// On Windows PostgreSQL is reached over 127.0.0.1, and backed up with full
+// backups only (WAL streams all the time).
+func TestRegisterWindows(t *testing.T) {
+	old := windowsHost
+	windowsHost = true
+	t.Cleanup(func() { windowsHost = old })
+	_, a, c, _ := setup(t)
+	var sd protocol.SetupDatabase
+	if code := a.call("POST", "/v1/agent/setup/databases", protocol.SetupRegisterRequest{Name: "shop", Port: 5432}, &sd); code != http.StatusCreated || sd.SocketDir != "127.0.0.1" {
+		t.Fatalf("without a socket directory: %d %+v", code, sd)
+	}
+	if code := a.call("POST", "/v1/agent/setup/databases", protocol.SetupRegisterRequest{Name: "crm", Port: 5433, SocketDir: "127.0.0.1"}, &sd); code != http.StatusCreated {
+		t.Fatalf("127.0.0.1: %d", code)
+	}
+	if code := a.call("POST", "/v1/agent/setup/databases", protocol.SetupRegisterRequest{Name: "web", Port: 5434, SocketDir: "10.0.0.5"}, nil); code != http.StatusBadRequest {
+		t.Fatalf("another host: %d", code)
+	}
+	dbs, err := c.Databases(t.Context())
+	if err != nil || len(dbs) != 2 {
+		t.Fatalf("%v %+v", err, dbs)
+	}
+	for _, d := range dbs {
+		if d.ScheduleDiff != "" || d.ScheduleFull == "" || d.ScheduleDrill == "" {
+			t.Errorf("%s schedules: full %q diff %q drill %q", d.Name, d.ScheduleFull, d.ScheduleDiff, d.ScheduleDrill)
+		}
+	}
+}

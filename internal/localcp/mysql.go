@@ -65,6 +65,9 @@ func defaultSocket(engine string) string {
 		protocol.EngineOpenSearch, protocol.EngineQdrant, protocol.EngineMeilisearch:
 		return "" // over TCP on 127.0.0.1 (mongodb.go, redis.go, clickhouse.go, search.go)
 	}
+	if windowsPG(engine) {
+		return windowsPGHost
+	}
 	return "/var/run/postgresql"
 }
 

@@ -20,6 +20,22 @@ const postgresUsage = `rowsafe-agent postgres - PostgreSQL helpers for the insta
       the cluster has databases of its own. Never restarts PostgreSQL.
       Prints "changed NAME VALUE" for each setting it set, then
       "restart yes" or "restart no" (whether one waits for a restart).
+
+  rowsafe-agent postgres find
+      Windows: the PostgreSQL servers installed here (from the registry), one
+      tab-separated line each: port version major service state data_dir base_dir
+
+  rowsafe-agent postgres role [--port 5432] [--user postgres] [--plan] [--yes] [--remove]
+      Windows (as an administrator): set up the agent's own PostgreSQL role,
+      rowsafe (LOGIN SUPERUSER REPLICATION, a random password kept in the
+      agent's secret store), and the pg_hba.conf lines that let it in from
+      127.0.0.1 only. Asks for the password of PostgreSQL's superuser
+      (hidden; used for this step only, never stored or sent), shows the
+      plan, and changes nothing until you say yes (--yes: without asking;
+      --plan: only show it). Never restarts PostgreSQL.
+      --remove: drop Rowsafe's replication slot, its pg_hba lines and the
+      role instead (backups in the bucket stay).
+      Exit 0 done (or nothing to do); 3 you said no; 1 failed.
 `
 
 func postgresCmd(ctx context.Context, args []string) int {
@@ -29,6 +45,12 @@ func postgresCmd(ctx context.Context, args []string) int {
 			return 2
 		}
 		return 0
+	}
+	if args[0] == "role" {
+		return postgresRole(ctx, args[1:])
+	}
+	if args[0] == "find" {
+		return postgresFind()
 	}
 	if args[0] != "tune" {
 		fmt.Fprintf(os.Stderr, "unknown command %q\n\n%s", args[0], postgresUsage)

@@ -14,6 +14,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/rowsafe/rowsafe/internal/sysx"
+
 	"github.com/rowsafe/rowsafe/internal/agent"
 )
 
@@ -172,7 +174,7 @@ func (s *scratch) start(ctx context.Context, o startOptions) error {
 		cmd.Dir = s.Dir
 		cmd.Env = append(minimalEnv(), "MEILI_MASTER_KEY="+s.Key, "HOME="+s.Dir)
 		cmd.Stdout, cmd.Stderr = s.out, s.out
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // stopped with the agent's unit (systemd stops the whole group)
+		cmd.SysProcAttr = sysx.NewProcessGroup() // stopped with the agent's unit (systemd stops the whole group)
 		if err := cmd.Start(); err != nil {
 			return fmt.Errorf("starting a temporary Meilisearch (%s): %w", s.Bin, err)
 		}
@@ -232,11 +234,11 @@ func (s *scratch) stop() {
 	if s.cmd == nil || s.cmd.Process == nil {
 		return
 	}
-	_ = syscall.Kill(-s.cmd.Process.Pid, syscall.SIGTERM)
+	_ = sysx.Kill(-s.cmd.Process.Pid, syscall.SIGTERM)
 	select {
 	case <-s.done:
 	case <-time.After(20 * time.Second):
-		_ = syscall.Kill(-s.cmd.Process.Pid, syscall.SIGKILL)
+		_ = sysx.Kill(-s.cmd.Process.Pid, syscall.SIGKILL)
 		<-s.done
 	}
 	s.cmd = nil
@@ -270,14 +272,14 @@ func killLeftover(dir string) {
 	if cwd, err := os.Readlink(fmt.Sprintf("/proc/%d/cwd", pid)); err != nil || filepath.Clean(cwd) != filepath.Clean(dir) {
 		return
 	}
-	_ = syscall.Kill(-pid, syscall.SIGTERM)
+	_ = sysx.Kill(-pid, syscall.SIGTERM)
 	for range 100 {
-		if syscall.Kill(pid, 0) != nil {
+		if sysx.Kill(pid, 0) != nil {
 			break
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	_ = syscall.Kill(-pid, syscall.SIGKILL)
+	_ = sysx.Kill(-pid, syscall.SIGKILL)
 	_ = os.Remove(filepath.Join(dir, "meilisearch.pid"))
 }
 

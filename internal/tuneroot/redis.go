@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 )
 
 // ---- Redis and Valkey ----
@@ -31,7 +30,7 @@ func (a *Applier) applyRedis(r Request, file string, st *state, backup string) (
 	}
 	// Open without following a link, then check what was opened: a regular
 	// file with one name, not the agent's.
-	f, err := os.OpenFile(file, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	f, err := os.OpenFile(file, os.O_RDONLY|oNoFollow, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -44,9 +43,9 @@ func (a *Applier) applyRedis(r Request, file string, st *state, backup string) (
 		return nil, fmt.Errorf("%s is not a regular file", file)
 	}
 	uid, gid := -1, -1
-	if sys, ok := fi.Sys().(*syscall.Stat_t); ok {
-		uid, gid = int(sys.Uid), int(sys.Gid)
-		if sys.Nlink != 1 {
+	if o, ok := ownerOf(fi); ok {
+		uid, gid = o.uid, o.gid
+		if o.nlink != 1 {
 			return nil, fmt.Errorf("%s has other names (hard links), so Rowsafe leaves it alone", file)
 		}
 		if os.Getuid() == 0 && a.AgentUID >= 0 && uid == a.AgentUID {

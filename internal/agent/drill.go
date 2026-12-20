@@ -12,9 +12,9 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -128,10 +128,16 @@ func drillSettings(spec scratchSpec) []drillSetting {
 	return s
 }
 
+// confQuote quotes a postgresql.conf value: backslashes are escapes there
+// (a Windows path needs each doubled) and a quote is doubled.
+func confQuote(v string) string {
+	return "'" + strings.ReplaceAll(strings.ReplaceAll(v, `\`, `\\`), "'", "''") + "'"
+}
+
 func renderSettings(settings []drillSetting) string {
 	var b strings.Builder
 	for _, s := range settings {
-		fmt.Fprintf(&b, "%s = '%s'\n", s.name, strings.ReplaceAll(s.value, "'", "''"))
+		fmt.Fprintf(&b, "%s = %s\n", s.name, confQuote(s.value))
 	}
 	return b.String()
 }
@@ -157,6 +163,14 @@ func drillAuth(osUser, pgUser string) (hba, ident string) {
 	}
 	return "local all all peer map=rowsafe\n", fmt.Sprintf("rowsafe %s %s\n", osUser, pgUser)
 }
+
+// windowsScratchAuth is the scratch cluster's pg_hba.conf on Windows,
+// where PostgreSQL has no peer authentication: the agent's role signs in
+// with its password (restored with the data, the same as production's;
+// the agent has it in PGPASSWORD), over the private socket in a folder
+// only SYSTEM, Administrators and the agent's service can open. md5 also
+// accepts a SCRAM-stored password.
+const windowsScratchAuth = "local all all md5\n"
 
 func currentUser() string {
 	if u, err := user.Current(); err == nil {
@@ -409,6 +423,9 @@ func (a *Agent) drillRestore(ctx context.Context, src drillSource, id string, re
 // pinned at the end of postgresql.auto.conf (see drillSettings).
 func (a *Agent) writeScratchConf(dataDir string, spec scratchSpec) error {
 	hba, ident := drillAuth(currentUser(), a.cfg.PGUser)
+	if !fullPlatform() {
+		hba, ident = windowsScratchAuth, ""
+	}
 	conf := drillConf(spec)
 	if spec.Name == "copy" {
 		conf = "# Rowsafe Rewind copy. Deleted when it expires or is deleted from the dashboard.\n" +
@@ -498,9 +515,8 @@ func (a *Agent) startScratch(ctx context.Context, tl *taskLog, spec scratchSpec,
 		preload = fmt.Sprintf("with shared_preload_libraries %q", spec.Preload)
 	}
 	tl.Printf("starting scratch cluster (socket only, port %d, no background workers, %s) and replaying WAL", spec.Port, preload)
-	args := append(niceWrap()[1:], pgCtl, "-D", dataDir, "-l", filepath.Join(dir, "postgres.log"),
+	out, err := a.pgCtlStart(ctx, pgCtl, "-D", dataDir, "-l", filepath.Join(dir, "postgres.log"),
 		"-w", "-t", strconv.Itoa(int(timeout.Seconds())), "start")
-	out, err := a.runner.Run(ctx, niceWrap()[0], args...)
 	tl.Output("pg_ctl start", out)
 	if err != nil {
 		return nil, fmt.Errorf("scratch cluster did not start or finish recovery: %w", err)
@@ -647,11 +663,11 @@ func processOwnsDataDir(pid int, dataDir string) bool {
 // killPostmaster sends SIGQUIT (immediate shutdown), then SIGKILL, to a
 // postmaster verified to serve dataDir.
 func killPostmaster(pid int, dataDir string) error {
-	for _, sig := range []syscall.Signal{syscall.SIGQUIT, syscall.SIGKILL} {
+	for _, hard := range []bool{false, true} {
 		if !processOwnsDataDir(pid, dataDir) {
 			return nil
 		}
-		_ = syscall.Kill(pid, sig)
+		_ = stopProcess(pid, hard)
 		for range 50 {
 			if !processOwnsDataDir(pid, dataDir) {
 				return nil
@@ -748,6 +764,33 @@ func restoredDatabases(restored []protocol.DBInfo) []protocol.DrillDatabase {
 
 // niceWrap lowers a drill's or backup's CPU and IO priority so it competes
 // as little as possible with production on the same host.
+// pgCtlStart runs pg_ctl start at low CPU and IO priority (niceWrap). On
+// Windows there is no nice, and the server pg_ctl starts inherits its
+// output handles: a pipe would stay open as long as the server runs, so
+// the output goes through a file instead.
+func (a *Agent) pgCtlStart(ctx context.Context, pgCtl string, args ...string) ([]byte, error) {
+	if fullPlatform() {
+		wrap := niceWrap()
+		return a.runner.Run(ctx, wrap[0], append(append(wrap[1:], pgCtl), args...)...)
+	}
+	// Next to the server's log (-l), in the copy's own folder: the server
+	// keeps the file open, so it goes when the folder does.
+	dir := os.TempDir()
+	if i := slices.Index(args, "-l"); i >= 0 && i+1 < len(args) {
+		dir = filepath.Dir(args[i+1])
+	}
+	out, err := os.CreateTemp(dir, "pg_ctl-*.out")
+	if err != nil {
+		return nil, err
+	}
+	defer out.Close()
+	cmd := exec.CommandContext(ctx, pgCtl, args...)
+	cmd.Stdout, cmd.Stderr = out, out
+	err = cmd.Run()
+	data, _ := os.ReadFile(out.Name())
+	return data, err
+}
+
 func niceWrap() []string {
 	if p, err := exec.LookPath("ionice"); err == nil {
 		return []string{p, "-c2", "-n7", "nice", "-n", "10"}

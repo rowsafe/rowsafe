@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"syscall"
 	"time"
 )
 
@@ -36,7 +35,7 @@ func (s FileNonceStore) Use(nonce string, until, now time.Time) error {
 		return err
 	}
 	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+	if err := lockExclusive(lock); err != nil {
 		return err
 	}
 	path := filepath.Join(s.Dir, "used-nonces.json")

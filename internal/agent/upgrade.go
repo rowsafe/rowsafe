@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -1193,9 +1192,7 @@ func (a *Agent) undoFast(ctx context.Context, r upgradeRecord, t protocol.Rewind
 	if err := os.Mkdir(r.OldDataDir, info.Mode().Perm()); err != nil {
 		return fail("creating a fresh data directory", err)
 	}
-	if st2, ok := info.Sys().(*syscall.Stat_t); ok {
-		_ = os.Lchown(r.OldDataDir, -1, int(st2.Gid))
-	}
+	copyGroup(r.OldDataDir, info)
 	tl.Printf("restoring PostgreSQL %d to %s (backup %s) into %s", r.FromMajor, describeTarget(t), cmp.Or(set, "picked by pgBackRest"), r.OldDataDir)
 	out, err := ops.restore(ctx, db, pgbackrest.RestoreOptions{DataDir: r.OldDataDir, Type: typ, Target: target, Set: set, Timeline: t.Timeline})
 	tl.Output("pgbackrest restore", out)
