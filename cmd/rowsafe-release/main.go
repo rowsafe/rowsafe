@@ -30,9 +30,9 @@ Usage:
   rowsafe-release keygen
       print a new Ed25519 key pair; store the private key in your secret store
   rowsafe-release manifest --version V --base-url URL --dist DIR
-      describe DIR/rowsafe-agent-linux-{amd64,arm64} and the rendered DIR/install.sh
-      (when there) as a release manifest on stdout; artifacts are expected at
-      URL/V/rowsafe-agent-linux-ARCH and URL/V/install.sh
+      describe DIR/rowsafe-agent-linux-{amd64,arm64}, DIR/rowsafe-agent-windows-{amd64,arm64}.exe
+      and the rendered DIR/install.sh (when there) as a release manifest on stdout;
+      artifacts are expected at URL/V/<file name>
   rowsafe-release sign [--key-env ROWSAFE_RELEASE_PRIVATE_KEY] MANIFEST
       write MANIFEST.sig; the private key is read from the named environment variable
   rowsafe-release verify --public-key B64 MANIFEST SIG
@@ -48,8 +48,20 @@ Then publish the binaries, and on the control plane run
   rowsafed release add --manifest MANIFEST --signature MANIFEST.sig
 `
 
-// archs are the agent builds a release can contain.
-var archs = []string{"amd64", "arm64"}
+// agentPlatforms are the agent builds a release can contain (Windows: the
+// preview).
+var agentPlatforms = []string{"linux/amd64", "linux/arm64", "windows/amd64", "windows/arm64"}
+
+// agentFileName is a platform's agent binary in the dist directory and
+// under the release URL: rowsafe-agent-linux-amd64,
+// rowsafe-agent-windows-amd64.exe.
+func agentFileName(platform string) string {
+	name := "rowsafe-agent-" + strings.ReplaceAll(platform, "/", "-")
+	if strings.HasPrefix(platform, "windows/") {
+		name += ".exe"
+	}
+	return name
+}
 
 // maxArtifactSize matches what agents accept (see release.Verify).
 const maxArtifactSize = 512 << 20
@@ -159,8 +171,8 @@ func buildManifest(version, baseURL, dist string, releasedAt time.Time) (protoco
 		ReleasedAt: releasedAt.Truncate(time.Second),
 		Artifacts:  map[string]protocol.Artifact{},
 	}
-	for _, arch := range archs {
-		name := "rowsafe-agent-linux-" + arch
+	for _, platform := range agentPlatforms {
+		name := agentFileName(platform)
 		a, err := describeArtifact(filepath.Join(dist, name))
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -169,9 +181,11 @@ func buildManifest(version, baseURL, dist string, releasedAt time.Time) (protoco
 			return m, err
 		}
 		a.URL = fmt.Sprintf("%s/%s/%s", base, v, name)
-		m.Artifacts["linux/"+arch] = a
+		m.Artifacts[platform] = a
 	}
-	if len(m.Artifacts) == 0 {
+	_, amd := m.Artifacts["linux/amd64"]
+	_, arm := m.Artifacts["linux/arm64"]
+	if !amd && !arm {
 		return m, fmt.Errorf("no agent binaries in %s (want rowsafe-agent-linux-amd64 and/or -arm64)", dist)
 	}
 	// The installer, so the copy it leaves on each server

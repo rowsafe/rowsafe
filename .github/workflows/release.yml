@@ -107,11 +107,13 @@ jobs:
         with:
           subject-path: |
             dist/${{ env.VERSION }}/rowsafe-agent-linux-*
+            dist/${{ env.VERSION }}/rowsafe-agent-windows-*
             dist/${{ env.VERSION }}/rowsafe-linux-*
             dist/${{ env.VERSION }}/rowsafe-darwin-*
             dist/${{ env.VERSION }}/rowsafe-windows-*
             dist/${{ env.VERSION }}/rowsafe-release-*
             dist/${{ env.VERSION }}/install.sh
+            dist/${{ env.VERSION }}/install.ps1
             dist/${{ env.VERSION }}/manifest.json
             dist/${{ env.VERSION }}/rowsafe_*.deb
             dist/${{ env.VERSION }}/SHA256SUMS
@@ -121,6 +123,7 @@ jobs:
         with:
           subject-path: |
             dist/${{ env.VERSION }}/rowsafe-agent-linux-*
+            dist/${{ env.VERSION }}/rowsafe-agent-windows-*
             dist/${{ env.VERSION }}/rowsafe-linux-*
             dist/${{ env.VERSION }}/rowsafe-darwin-*
             dist/${{ env.VERSION }}/rowsafe-windows-*

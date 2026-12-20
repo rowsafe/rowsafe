@@ -196,3 +196,35 @@ func TestManifestInstaller(t *testing.T) {
 		t.Fatalf("an older agent would reject the manifest: %v", err)
 	}
 }
+
+// The Windows agent builds (.exe) are listed under windows/<arch>, next to
+// the Linux ones; a release with only Windows builds is refused.
+func TestManifestWindows(t *testing.T) {
+	dist := t.TempDir()
+	at := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
+	write := func(name string) {
+		if err := os.WriteFile(filepath.Join(dist, name), []byte(name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("rowsafe-agent-windows-amd64.exe")
+	if _, err := buildManifest("1.2.3", "https://releases.rowsafe.sh/agent", dist, at); err == nil || !strings.Contains(err.Error(), "want rowsafe-agent-linux-amd64") {
+		t.Fatalf("windows only: %v", err)
+	}
+	write("rowsafe-agent-linux-amd64")
+	write("rowsafe-agent-windows-arm64.exe")
+	write("rowsafe-agent-windows-amd64") // not an agent build: ignored
+	m, err := buildManifest("1.2.3", "https://releases.rowsafe.sh/agent", dist, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Artifacts) != 3 {
+		t.Fatalf("artifacts %v", m.Artifacts)
+	}
+	if a := m.Artifacts["windows/arm64"]; a.URL != "https://releases.rowsafe.sh/agent/1.2.3/rowsafe-agent-windows-arm64.exe" || a.Size != int64(len("rowsafe-agent-windows-arm64.exe")) {
+		t.Errorf("windows/arm64 = %+v", a)
+	}
+	if agentFileName("linux/arm64") != "rowsafe-agent-linux-arm64" {
+		t.Error(agentFileName("linux/arm64"))
+	}
+}
