@@ -112,6 +112,7 @@ jobs:
   windows-agent:
     name: agent on Windows (preview)
     runs-on: windows-2025
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -130,6 +131,7 @@ jobs:
         run: |
           export ROWSAFE_TEST_DATABASE_URL="postgres://postgres:${PGPASSWORD}@127.0.0.1:5432/postgres?sslmode=disable"
           go test ./internal/winpg/... ./internal/secretstore/... ./internal/sysx/... ./cmd/rowsafe-agent/... ./cmd/rowsafe-release/...
+          go test -run 'TestPrivate' ./internal/pgstream/
       - name: Build rowsafe-agent.exe and find PostgreSQL in the registry
         shell: pwsh
         run: |
@@ -143,7 +145,7 @@ jobs:
         shell: pwsh
         run: |
           $check = {
-            foreach ($f in 'scripts/install.ps1', 'scripts/cli.ps1') {
+            foreach ($f in 'scripts/install.ps1', 'scripts/cli.ps1', 'scripts/test-windows.ps1') {
               $errs = $null
               [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f), [ref]$null, [ref]$errs)
               if ($errs) { $errs | ForEach-Object { Write-Host "$f $($_.Extent.StartLineNumber): $($_.Message)" }; exit 1 }
@@ -182,6 +184,41 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           pwsh -NoProfile -Command $test
           if ($LASTEXITCODE -ne 0) { exit 1 }
+      # rclone serve s3 is the bucket (MinIO no longer publishes Windows
+      # binaries); a fixed release, checked against its SHA256SUMS.
+      - name: rclone (the test bucket)
+        shell: pwsh
+        run: |
+          $v = 'v1.72.1'
+          $want = 'ab532febe55e4dd1229588a7ff1d22d76df390de729379da1e6d5c5ea5ae4c32'
+          $zip = "$env:RUNNER_TEMP\rclone.zip"
+          Invoke-WebRequest -Uri "https://github.com/rclone/rclone/releases/download/$v/rclone-$v-windows-amd64.zip" -OutFile $zip -UseBasicParsing
+          $got = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($got -ne $want) { Write-Error "rclone checksum mismatch: $got"; exit 1 }
+          Expand-Archive $zip -DestinationPath "$env:RUNNER_TEMP\rclone"
+          $exe = (Get-ChildItem "$env:RUNNER_TEMP\rclone" -Recurse -Filter rclone.exe).FullName
+          "RCLONE=$exe" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: End to end (install, backup, Mark, Proof, a copy, uninstall)
+        shell: pwsh
+        run: ./scripts/test-windows.ps1
+      - name: Collect logs
+        if: failure()
+        shell: pwsh
+        run: |
+          $out = "$env:RUNNER_TEMP\rowsafe-e2e\logs"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item "$env:ProgramData\Rowsafe\logs" "$out\agent-after" -Recurse -ErrorAction SilentlyContinue
+          Copy-Item "$env:PGDATA\log" "$out\postgresql" -Recurse -ErrorAction SilentlyContinue
+          Get-ChildItem "$env:ProgramData\Rowsafe" -Recurse -ErrorAction SilentlyContinue | Select-Object FullName, Length | Out-File "$out\files.txt"
+          Get-WinEvent -LogName Application -MaxEvents 200 -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -match 'Rowsafe|Service Control|postgres' } | Format-List TimeCreated, ProviderName, Message | Out-File "$out\events.txt"
+          Get-WinEvent -LogName System -MaxEvents 200 -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -match 'Service Control' } | Format-List TimeCreated, Message | Out-File "$out\system-events.txt"
+      - name: Upload logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-agent-logs
+          path: ${{ runner.temp }}/rowsafe-e2e/logs
+          if-no-files-found: ignore
   reproducible:
     name: reproducible build
     runs-on: ubuntu-24.04

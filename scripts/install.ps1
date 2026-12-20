@@ -28,6 +28,30 @@
 #   -Uninstall       remove the agent; asks before removing its PostgreSQL role
 #                    and this server's Rowsafe settings (backups stay in the bucket)
 #
+# For automation (CI, provisioning scripts) only:
+#   -NonInteractive  never ask: take the answers from the environment and stop
+#                    with an error (exit code 1) where one is missing. Secrets
+#                    come from environment variables, are handed to the agent
+#                    on its standard input (never a command line, never
+#                    printed) and removed from this process's environment:
+#                      ROWSAFE_PG_SUPERUSER_PASSWORD  PostgreSQL's superuser
+#                        password, to set up Rowsafe's role (ROWSAFE_PG_SUPERUSER,
+#                        default postgres)
+#                      ROWSAFE_REPO_S3_ENDPOINT, _BUCKET, _REGION (us-east-1),
+#                        _URI_STYLE (path), _PORT: the bucket
+#                      ROWSAFE_REPO_S3_KEY, ROWSAFE_REPO_S3_KEY_SECRET: its keys
+#                      ROWSAFE_REPO_CIPHER_PASS: the backup passphrase (20+
+#                        characters; keep it: backups can't be restored without it)
+#                    It turns backups on without asking (the plan is printed),
+#                    never restarts PostgreSQL, and fails unless the first backup
+#                    and its restore test pass. With -Uninstall it removes
+#                    Rowsafe's PostgreSQL role too, and %ProgramData%\Rowsafe
+#                    only with -DeleteSettings.
+#   -From DIR        install from a folder holding a release (manifest.json,
+#                    manifest.json.sig and the files it lists) instead of
+#                    downloading it; the signature and checksums are checked
+#                    the same way.
+#
 # What it does, asking before every change to PostgreSQL:
 #   1. downloads rowsafe-agent.exe and rowsafe.exe for this machine from the
 #      signed release manifest (Ed25519 signature checked against the key
@@ -56,7 +80,10 @@ param(
     [int]$Port = 0,
     [string]$Name = '',
     [string]$Version = $env:ROWSAFE_VERSION,
-    [switch]$Uninstall
+    [switch]$Uninstall,
+    [switch]$NonInteractive,
+    [switch]$DeleteSettings,
+    [string]$From = ''
 )
 
 Set-StrictMode -Version 2.0
@@ -93,6 +120,10 @@ function Warn([string]$m) { Write-Host "warning: $m" -ForegroundColor Yellow }
 function Fail([string]$m) { throw [System.InvalidOperationException]::new($m) }
 
 function Ask([string]$q, [string]$def = '') {
+    if ($NonInteractive) {
+        if ($def -eq '') { Fail "-NonInteractive: no answer for '$q'" }
+        return $def
+    }
     $p = $q
     if ($def -ne '') { $p = "$q [$def]" }
     $v = Read-Host $p
@@ -100,7 +131,16 @@ function Ask([string]$q, [string]$def = '') {
     return $v.Trim()
 }
 
-function Confirm-Yes([string]$q, [bool]$def = $true) {
+# Confirm-Yes asks a yes/no question; without a person (-NonInteractive)
+# the answer is $auto (by default the same as the default answer).
+function Confirm-Yes([string]$q, [bool]$def = $true, $auto = $null) {
+    if ($NonInteractive) {
+        if ($null -eq $auto) { $auto = $def }
+        $a = 'no'
+        if ($auto) { $a = 'yes' }
+        Note "$q -> $a (-NonInteractive)"
+        return [bool]$auto
+    }
     $hint = '[y/N]'
     if ($def) { $hint = '[Y/n]' }
     while ($true) {
@@ -112,6 +152,7 @@ function Confirm-Yes([string]$q, [bool]$def = $true) {
 }
 
 function Choose([string]$q, [int]$def, [int]$max) {
+    if ($NonInteractive) { return $def }
     while ($true) {
         $v = Ask $q "$def"
         $n = 0
@@ -154,6 +195,29 @@ function Agent-Show([string[]]$Arguments) {
     $rc = Agent-Capture $Arguments
     foreach ($l in $script:AgentOut) { Note $l }
     return $rc
+}
+
+# Agent-Stdin runs rowsafe-agent.exe with $Value on its standard input (a
+# secret: never on its command line), printing its output; returns its
+# exit code.
+function Agent-Stdin([string]$Value, [string[]]$Arguments) {
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $Value | & $AgentExe @Arguments 2>&1 | ForEach-Object { Note "$_" }
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+    return $LASTEXITCODE
+}
+
+# Take-Secret returns an environment variable's value and removes it from
+# this process's environment (for -NonInteractive).
+function Take-Secret([string]$Var, [bool]$Required = $true) {
+    $v = [Environment]::GetEnvironmentVariable($Var, 'Process')
+    if (-not $v -and $Required) { Fail "-NonInteractive: set $Var" }
+    [Environment]::SetEnvironmentVariable($Var, $null, 'Process')
+    return $v
 }
 
 # ---------------------------------------------------------------- checks
@@ -334,9 +398,15 @@ function Resolve-Release {
     } elseif ($where -notmatch '^[a-z0-9][a-z0-9-]{0,31}$') {
         Fail "invalid ROWSAFE_CHANNEL '$where'"
     }
-    Step "Fetching the signed release manifest ($where)"
-    $manifest = Get-Bytes "$base/$where/manifest.json"
-    $sig = [Text.Encoding]::ASCII.GetString((Get-Bytes "$base/$where/manifest.json.sig"))
+    if ($From) {
+        Step "Checking the release in $From"
+        $manifest = [IO.File]::ReadAllBytes((Join-Path $From 'manifest.json'))
+        $sig = [IO.File]::ReadAllText((Join-Path $From 'manifest.json.sig'))
+    } else {
+        Step "Fetching the signed release manifest ($where)"
+        $manifest = Get-Bytes "$base/$where/manifest.json"
+        $sig = [Text.Encoding]::ASCII.GetString((Get-Bytes "$base/$where/manifest.json.sig"))
+    }
     Test-ReleaseSignature $manifest $sig
     $m = [Text.Encoding]::UTF8.GetString($manifest) | ConvertFrom-Json
     if ($m.version -notmatch '^\d+\.\d+\.\d+$') { Fail "the signed manifest has an invalid version '$($m.version)'" }
@@ -355,7 +425,12 @@ function Get-Artifact([string]$Key, [string]$Dest) {
     if ($a.url -notmatch '^https://[A-Za-z0-9.-]+(:\d+)?/[A-Za-z0-9._~/%+-]+$') { Fail "the signed manifest has an invalid download URL for $Key" }
     if ($a.sha256 -notmatch '^[0-9a-f]{64}$') { Fail "the signed manifest has an invalid sha256 for $Key" }
     if ($a.size -le 0 -or $a.size -gt $MaxArtifactSize) { Fail "the signed manifest has an implausible size for $Key" }
-    Invoke-WebRequest -Uri $a.url -OutFile $Dest -UseBasicParsing -MaximumRedirection 3 -TimeoutSec 600
+    if ($From) {
+        $leaf = [IO.Path]::GetFileName(([uri]$a.url).AbsolutePath)
+        Copy-Item -LiteralPath (Join-Path $From $leaf) -Destination $Dest
+    } else {
+        Invoke-WebRequest -Uri $a.url -OutFile $Dest -UseBasicParsing -MaximumRedirection 3 -TimeoutSec 600
+    }
     $size = (Get-Item -LiteralPath $Dest).Length
     if ($size -ne $a.size) { Fail "downloaded $size bytes but the signed manifest says $($a.size); refusing to install" }
     $sum = (Get-FileHash -LiteralPath $Dest -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -463,11 +538,20 @@ function Set-PostgresRole {
     }
     Note "Rowsafe signs in to PostgreSQL as its own role, rowsafe, from this server only."
     Note "Setting it up takes PostgreSQL's superuser password once; it isn't stored or sent anywhere."
+    if ($NonInteractive) {
+        $user = $env:ROWSAFE_PG_SUPERUSER
+        if (-not $user) { $user = 'postgres' }
+        $pw = Take-Secret 'ROWSAFE_PG_SUPERUSER_PASSWORD'
+        $rc = Agent-Stdin $pw @('postgres', 'role', '--port', "$($script:Pg.Port)", '--user', $user, '--yes')
+        $pw = $null
+        if ($rc -ne 0) { Fail "the role could not be set up (exit code $rc, see above)" }
+        return
+    }
     while ($true) {
         $rc = Agent-Interactive @('postgres', 'role', '--port', "$($script:Pg.Port)")
         if ($rc -eq 0) { return }
         if ($rc -eq 3) { Fail 'nothing was changed. Rowsafe needs its role to watch and back up PostgreSQL; run this again when you are ready.' }
-        if (-not (Confirm-Yes 'Try again?' $true)) { Fail 'the role could not be set up (see above); nothing else was changed.' }
+        if (-not (Confirm-Yes 'Try again?' $true $false)) { Fail 'the role could not be set up (see above); nothing else was changed.' }
     }
 }
 
@@ -494,6 +578,14 @@ function Set-Passphrase {
         Say 'This server already has a backup encryption passphrase. Keep it unless'
         Say 'you are starting over: backups made with it can only be restored with it.'
         if (Confirm-Yes 'Keep the current encryption passphrase?' $true) { Ok 'kept the current encryption passphrase'; return }
+    }
+    if ($NonInteractive) {
+        $pass = Take-Secret 'ROWSAFE_REPO_CIPHER_PASS'
+        $rc = Agent-Stdin $pass @('secret', 'set', 'repo-passphrase', '--min', '20')
+        $pass = $null
+        if ($rc -ne 0) { Fail 'the passphrase was not set (ROWSAFE_REPO_CIPHER_PASS: 20 characters or more)' }
+        Ok 'passphrase set'
+        return
     }
     Say ''
     Say 'Backups are encrypted on this server before they are uploaded.'
@@ -617,8 +709,39 @@ function Ask-Storage {
     $script:S = $s
 }
 
+# Storage-FromEnv takes the bucket from the environment (-NonInteractive).
+function Storage-FromEnv {
+    $s = @{ Endpoint = $env:ROWSAFE_REPO_S3_ENDPOINT; Bucket = $env:ROWSAFE_REPO_S3_BUCKET
+        Region = $env:ROWSAFE_REPO_S3_REGION; Uri = $env:ROWSAFE_REPO_S3_URI_STYLE; Port = $env:ROWSAFE_REPO_S3_PORT }
+    if (-not $s.Endpoint -or -not $s.Bucket) { Fail '-NonInteractive: set ROWSAFE_REPO_S3_ENDPOINT and ROWSAFE_REPO_S3_BUCKET' }
+    if (-not $s.Region) { $s.Region = 'us-east-1' }
+    if (-not $s.Uri) { $s.Uri = 'path' }
+    if (-not $s.Port) { $s.Port = '' }
+    $key = Take-Secret 'ROWSAFE_REPO_S3_KEY'
+    $secret = Take-Secret 'ROWSAFE_REPO_S3_KEY_SECRET'
+    if ((Agent-Stdin $key @('secret', 'set', 'repo-key')) -ne 0) { Fail 'the access key ID was not set' }
+    if ((Agent-Stdin $secret @('secret', 'set', 'repo-key-secret')) -ne 0) { Fail 'the secret access key was not set' }
+    $key = $null; $secret = $null
+    $script:S = $s
+}
+
 function Set-Storage($Envs) {
     Step 'Backup storage'
+    if ($NonInteractive -and $env:ROWSAFE_REPO_S3_BUCKET) {
+        Storage-FromEnv
+        $Envs['ROWSAFE_STORAGE'] = 'own'
+        $Envs['ROWSAFE_REPO_S3_ENDPOINT'] = $script:S.Endpoint
+        $Envs['ROWSAFE_REPO_S3_BUCKET'] = $script:S.Bucket
+        $Envs['ROWSAFE_REPO_S3_REGION'] = $script:S.Region
+        $Envs['ROWSAFE_REPO_S3_URI_STYLE'] = $script:S.Uri
+        $Envs['ROWSAFE_REPO_S3_PORT'] = $script:S.Port
+        Write-EnvFile $Envs
+        Step 'Testing the backup storage'
+        if ((Agent-Interactive @('storage', 'test')) -ne 0) { Fail 'the backup storage test failed (see above)' }
+        Ok 'the bucket works'
+        Set-Passphrase
+        return
+    }
     $have = $Envs.Contains('ROWSAFE_REPO_S3_BUCKET') -and ((Agent-Capture @('secret', 'has', 'repo-key-secret')) -eq 0)
     if ($have) {
         Say "Backups go to bucket '$($Envs['ROWSAFE_REPO_S3_BUCKET'])' at $($Envs['ROWSAFE_REPO_S3_ENDPOINT'])."
@@ -640,7 +763,7 @@ function Set-Storage($Envs) {
         Write-EnvFile $Envs
         Step 'Testing the backup storage'
         if ((Agent-Interactive @('storage', 'test')) -eq 0) { Ok 'the bucket works'; break }
-        if (-not (Confirm-Yes 'The test failed (see above). Enter the storage settings again?' $true)) {
+        if (-not (Confirm-Yes 'The test failed (see above). Enter the storage settings again?' $true $false)) {
             Fail 'the backup storage does not work yet; run this again to fix it'
         }
     }
@@ -693,6 +816,7 @@ function Protect-Postgres {
     if (-not $dbName) {
         $dbName = Ask 'Name it in Rowsafe' $row[6]
     }
+    if ($NonInteractive -and $dbName -cnotmatch $NameRe) { Fail "-NonInteractive: pass -Name (the suggested name '$dbName' isn't valid)" }
     while ($dbName -cnotmatch $NameRe) {
         Write-Host '    Use 2-40 lowercase letters, digits and dashes, starting with a letter.' -ForegroundColor Yellow
         $dbName = Ask 'Name it in Rowsafe' $row[6]
@@ -701,6 +825,7 @@ function Protect-Postgres {
     while ($true) {
         $rc = Agent-Interactive @('setup', 'plan', '--name', $dbName, '--port', "$($script:Pg.Port)", '--socket-dir', '127.0.0.1', '--id-file', $idFile)
         if ($rc -ne 7) { break }
+        if ($NonInteractive) { Fail "the name $dbName is taken: pass another -Name" }
         $dbName = Ask 'That name is taken. Name it in Rowsafe' ''
     }
     if (Test-Path -LiteralPath $idFile) { $script:DbId = (Get-Content -LiteralPath $idFile -Raw).Trim(); Remove-Item -LiteralPath $idFile -Force }
@@ -711,7 +836,7 @@ function Protect-Postgres {
         default { Fail "could not prepare a plan for $dbName (see above)" }
     }
     Say ''
-    if (-not (Confirm-Yes "Nothing changes until you say yes. Turn on backups for $dbName now?" $true)) {
+    if (-not (Confirm-Yes "Nothing changes until you say yes. Turn on backups for $dbName now?" $true $true)) {
         Note 'OK, nothing was changed. Run this installer again when you are ready.'
         return $null
     }
@@ -719,7 +844,12 @@ function Protect-Postgres {
     $rc = Agent-Interactive @('setup', 'apply', '--database', $script:DbId)
     switch ($rc) {
         0 { [void](Agent-Interactive @('setup', 'wait', '--database', $script:DbId, '--timeout', '10m')) }
-        10 { if (-not (Offer-Restart)) { return $dbName } }
+        10 {
+            if (-not (Offer-Restart)) {
+                if ($NonInteractive) { Fail 'PostgreSQL needs a restart for backups; -NonInteractive never restarts it' }
+                return $dbName
+            }
+        }
         default { Fail "turning on backups for $dbName failed (see above); nothing restarted" }
     }
     $script:TurnedOn = $true
@@ -766,10 +896,14 @@ function Wait-Backup([string]$dbName) {
 }
 
 function Run-Proof([string]$dbName) {
-    if (-not (Wait-Backup $dbName)) { return }
+    if (-not (Wait-Backup $dbName)) {
+        if ($NonInteractive) { Fail 'the first backup did not finish in 30 minutes' }
+        return
+    }
     Step "Proof: restoring the first backup of $dbName to check it"
     Note 'A copy is restored next to PostgreSQL (in a private folder), checked, then deleted.'
     $rc = Agent-Interactive @('proof', $dbName) $CliExe
+    if ($rc -ne 0 -and $NonInteractive) { Fail "the first restore test didn't pass (exit code $rc)" }
     if ($rc -eq 0) { Ok 'the backup restores' } else { Warn "the first restore test didn't pass (see above); rowsafe proofs $dbName shows the details" }
 }
 
@@ -789,14 +923,24 @@ function Show-Next([string]$dbName) {
 
 function Remove-Rowsafe {
     Step "Removing the Rowsafe agent from $env:COMPUTERNAME"
-    if (-not (Confirm-Yes 'Remove the Rowsafe agent from this server? Backups in your bucket stay.' $false)) { Note 'OK, nothing was changed.'; return }
+    if (-not (Confirm-Yes 'Remove the Rowsafe agent from this server? Backups in your bucket stay.' $false $true)) { Note 'OK, nothing was changed.'; return }
     if (Test-Path -LiteralPath $AgentExe) {
         [void](Agent-Show @('service', 'stop'))
         if (Confirm-Yes "Also remove Rowsafe's PostgreSQL role, its pg_hba.conf lines and its replication slot? (asks for PostgreSQL's superuser password)" $true) {
             try {
                 Find-Postgres
-                [void](Agent-Interactive @('postgres', 'role', '--remove', '--port', "$($script:Pg.Port)"))
+                if ($NonInteractive) {
+                    $user = $env:ROWSAFE_PG_SUPERUSER
+                    if (-not $user) { $user = 'postgres' }
+                    $pw = Take-Secret 'ROWSAFE_PG_SUPERUSER_PASSWORD'
+                    $rc = Agent-Stdin $pw @('postgres', 'role', '--remove', '--port', "$($script:Pg.Port)", '--user', $user, '--yes')
+                    $pw = $null
+                    if ($rc -ne 0) { Fail "Rowsafe's PostgreSQL role could not be removed (exit code $rc)" }
+                } else {
+                    [void](Agent-Interactive @('postgres', 'role', '--remove', '--port', "$($script:Pg.Port)"))
+                }
             } catch {
+                if ($NonInteractive) { throw }
                 Warn "PostgreSQL wasn't changed: $($_.Exception.Message)"
             }
         }
@@ -811,7 +955,7 @@ function Remove-Rowsafe {
         Say ''
         Say "$DataDir keeps this server's Rowsafe settings, state and keys, including the"
         Say 'backup encryption passphrase: without it the backups in your bucket can''t be restored.'
-        if (Confirm-Yes "Delete $DataDir too?" $false) {
+        if (Confirm-Yes "Delete $DataDir too?" $false ([bool]$DeleteSettings)) {
             Remove-Item -LiteralPath $DataDir -Recurse -Force
             Ok "deleted $DataDir"
         } else {
@@ -877,4 +1021,6 @@ try {
 } catch {
     Write-Host ''
     Write-Host "error: $($_.Exception.Message)" -ForegroundColor Red
+    # A script (not irm | iex in a person's session) gets an exit code.
+    if ($NonInteractive) { exit 1 }
 }
