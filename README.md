@@ -7,6 +7,8 @@
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![GitHub stars](https://img.shields.io/github/stars/rowsafe/rowsafe?style=social)](https://github.com/rowsafe/rowsafe/stargazers)
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-rowsafe-rowsafe-97db810e/badge.svg)](https://www.tensorblock.co/mcp/servers/github-rowsafe-rowsafe-97db810e)
+
 ![rowsafe add saves the database once; rowsafe pulse finds a session idle in a transaction and 200 thousand dead rows; rowsafe fix ends the session and cleans up; the score goes from 88 to 98](docs/demo/rowsafe-demo.gif)
 
 ## Try it in 30 seconds
