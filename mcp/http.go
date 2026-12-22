@@ -33,6 +33,8 @@ type HTTPOptions struct {
 	// clients at this OAuth protected resource metadata document (RFC 9728),
 	// from which they discover the authorization server.
 	ResourceMetadataURL string
+	// AppURL is the dashboard's base URL for links (Options.AppURL).
+	AppURL string
 }
 
 type clientKey struct{}
@@ -61,7 +63,7 @@ func NewHTTPHandler(api http.Handler, opts HTTPOptions) http.Handler {
 			return nil
 		}
 		return NewServer(a.c, Options{AllowWrites: a.writes, AllowRestorePoints: a.marks, OAuth: a.oauth, Remote: true, Version: opts.Version,
-			MaxWait: opts.MaxWait, SchemaCache: cache})
+			MaxWait: opts.MaxWait, SchemaCache: cache, AppURL: opts.AppURL})
 	}, &sdk.StreamableHTTPOptions{
 		// Each request stands alone and is authenticated on its own; no
 		// session outlives it. Plain JSON responses pass any proxy.

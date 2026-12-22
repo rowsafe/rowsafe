@@ -321,10 +321,10 @@ func (t *tools) listDatabases(ctx context.Context, _ *sdk.CallToolRequest, _ noI
 	byID := hostsByID(hosts)
 	out := DatabasesOutput{Databases: []DatabaseSummary{}}
 	var b textBuilder
-	if len(dbs) == 0 && t.opts.OAuth && !t.opts.AllowWrites {
-		b.line("No databases registered. Connect a database from the Rowsafe dashboard.")
+	if len(dbs) == 0 && t.opts.OAuth {
+		b.line("No databases connected yet. Call get_started to help the user connect one (nothing secret goes through the chat).")
 	} else if len(dbs) == 0 {
-		b.line("No databases registered. `rowsafe hosts add USER@SERVER` (or the installer, `curl -fsSL https://rowsafe.sh | sudo sh -s -- --account`) sets one up on its server; or register one with plan_adoption (`rowsafe adopt NAME --host HOST`).")
+		b.line("No databases registered. `rowsafe hosts add USER@SERVER` (or the installer, `%s`) sets one up on its server; or register one with plan_adoption (`rowsafe adopt NAME --host HOST`). get_started lists every way, Rowsafe Cloud included.", InstallCommand)
 	}
 	for _, s := range t.gather(ctx, dbs) {
 		sum := summarize(s, byID[s.db.HostID], now)
@@ -688,7 +688,7 @@ func (t *tools) fleetHealth(ctx context.Context, req *sdk.CallToolRequest, _ noI
 	out.Healthy = out.Critical == 0 && out.Warnings == 0
 	out.Summary = fmt.Sprintf("%d hosts, %d databases (%d active): %d critical, %d warning(s)", out.Hosts, out.Databases, out.Active, out.Critical, out.Warnings)
 	if out.Databases == 0 {
-		out.Summary += ". No databases registered yet. Connect one to check recovery."
+		out.Summary += ". Nothing connected yet: call get_started to help the user connect a first database."
 	} else if out.Healthy {
 		out.Summary += ". No critical or warning conditions detected. Use safety_check before a change."
 	}
