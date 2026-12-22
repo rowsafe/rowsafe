@@ -21,7 +21,25 @@ const pulseFixPrompt = `Fix what Pulse found on DATABASE.
 3. For each one I pick, call request_change with action apply_fix, database DATABASE, params {"finding_id": ..., "fix_id": ...} (plus "confirm": the database's name when the fix asks for one) and a one-sentence reason in my words. It runs right away as me; if Rowsafe refuses one, tell me why.
 4. Follow each with get_task and tell me how each went; if one was refused or failed, say so and stop there. Finally call database_health again and tell me the new score.`
 
+const getStartedPrompt = `Help me connect my first database to Rowsafe.
+
+1. Call get_started. If something is connected already, tell me what (fleet_health shows how it is doing) and ask whether I want to add another.
+2. Ask me where the database is: a server I run, a new server I don't have yet, or another provider. One question, in plain words.
+3. Walk me through the matching way from get_started, one step at a time. For my own server, give me the one command to run on it as root and tell me to approve the code it shows in my browser; never ask me for a password, key or connection string here.
+4. For a new Rowsafe Cloud server, tell me the size, the region and the price (and the free trial, when get_started shows one) and get my OK before creating anything.
+5. When I say it's done, check fleet_health and tell me what Rowsafe sees.`
+
 func addPrompts(s *sdk.Server, allowWrites bool) {
+	s.AddPrompt(&sdk.Prompt{
+		Name:        "get_started",
+		Title:       "Connect my first database",
+		Description: "Connect a database to Rowsafe: a server you run (approved in your browser), a new Rowsafe Cloud server, or one from another provider.",
+	}, func(context.Context, *sdk.GetPromptRequest) (*sdk.GetPromptResult, error) {
+		return &sdk.GetPromptResult{
+			Description: "Connect a first database",
+			Messages:    []*sdk.PromptMessage{{Role: "user", Content: &sdk.TextContent{Text: getStartedPrompt}}},
+		}, nil
+	})
 	triage, fix := triagePrompt, pulseFixPrompt
 	fixDescription := "List a database's findings Rowsafe can fix, let the user pick, and apply the ones they choose (needs request_change)."
 	fixTitle := "Fix what Pulse found"

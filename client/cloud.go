@@ -36,6 +36,22 @@ type CloudCatalog struct {
 	// Engines new servers can get, with their versions and ports (empty
 	// from older control planes: PostgreSQL only).
 	Engines []protocol.CloudEngine `json:"engines,omitempty"`
+	// Trial is the free trial (nil: none on this control plane, or an older one).
+	Trial *CloudTrial `json:"trial,omitempty"`
+}
+
+// CloudTrial is Rowsafe Cloud's free trial: Days on one size, once per team
+// and person (Eligible: not used yet). A card is needed; billing by the hour
+// starts when the trial ends.
+type CloudTrial struct {
+	Days       int    `json:"days"`
+	Provider   string `json:"provider"`
+	SizeID     string `json:"size_id"`
+	SizeName   string `json:"size_name"`
+	Cloud      string `json:"cloud"`
+	PriceCents int64  `json:"price_cents"`
+	Currency   string `json:"currency"`
+	Eligible   bool   `json:"eligible"`
 }
 
 // CloudCatalogCloud is one cloud: its regions, and its sizes with their

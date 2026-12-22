@@ -1260,6 +1260,10 @@ type ChannelTestResult struct {
 // unless ROWSAFE_URL (or a saved login) says otherwise.
 const DefaultAPIURL = "https://api.rowsafe.sh"
 
+// DefaultAppURL is the hosted dashboard, for links in what the MCP server
+// tells an AI assistant (a self-hosted control plane passes its own).
+const DefaultAppURL = "https://app.rowsafe.sh"
+
 // Device-flow errors returned by POST /v1/auth/device/token (HTTP 400).
 const (
 	DeviceAuthorizationPending = "authorization_pending" // keep polling
