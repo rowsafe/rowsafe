@@ -20,7 +20,7 @@ import (
 
 const filesGuidance = "If files (uploads, CVs, media) were deleted or damaged, tell the user they can bring them back in the Rowsafe dashboard (Rewind, then Files): missing files only, the files a table column refers to, or the whole folder as it was at a point in time. `rowsafe files restore` does the same from a terminal. Never restore files on your own; if the user wants you to do it, request_change (restore_files) does it once they agree."
 
-const serverFilesGuidance = "If a server's files were deleted or damaged, tell the user they can bring them back on the server's page in the Rowsafe dashboard (Files): missing files only, chosen paths, or the whole folder as it was at a point in time. Never restore files on your own; if the user wants you to do it, request_change (restore_server_files) does it once they agree."
+const serverFilesGuidance = "If a server's files were deleted or damaged, tell the user they can bring them back on the server's page in the Rowsafe dashboard (Files): missing files only, chosen paths, or the whole folder as it was at a point in time. Never restore files on your own; if the user wants you to do it, request_change (restore_server_files) does it once they agree. If the server itself is lost, its folders can be restored onto another server: Restore to another server on the same page, or restore_server_files with to_host."
 
 type filesStatusInput struct {
 	Database string     `json:"database,omitempty" jsonschema:"database name or ID"`
@@ -45,11 +45,22 @@ type FilesStatusView struct {
 	RetentionDays   int               `json:"retention_days" jsonschema:"how far back file snapshots go"`
 	LastProof       string            `json:"last_proof,omitempty" jsonschema:"the latest files Proof (a sample restore compared with the live files)"`
 	Guidance        string            `json:"guidance"`
+	// RestoreServers: with server.
+	RestoreServers []FilesRestoreServerView `json:"restore_servers,omitempty" jsonschema:"other servers this server's folders can be restored onto if it is lost (restore_server_files with to_host)"`
 	// Nearest: with at.
 	Nearest []FilesNearestView `json:"nearest,omitempty" jsonschema:"per folder, the snapshot a restore to the given time would use"`
 }
 
+// FilesRestoreServerView is another server a lost one's folders can go to.
+type FilesRestoreServerView struct {
+	Server string `json:"server"`
+	ID     string `json:"id"`
+	Usable bool   `json:"usable"`
+	Reason string `json:"reason,omitempty" jsonschema:"why it can't take them"`
+}
+
 type FilesFolderView struct {
+	ID             string     `json:"id" jsonschema:"for folder_ids"`
 	Path           string     `json:"path"`
 	Status         string     `json:"status" jsonschema:"ok, pending, unreadable, missing, failing or no_engine"`
 	Problem        string     `json:"problem,omitempty"`
@@ -131,7 +142,7 @@ func (t *tools) filesStatus(ctx context.Context, _ *sdk.CallToolRequest, in file
 		}
 	}
 	for _, f := range info.Folders {
-		v := FilesFolderView{Path: f.Path, Status: f.State.Status, Problem: f.State.Problem, OldestAt: f.State.OldestSnapshotAt}
+		v := FilesFolderView{ID: f.ID, Path: f.Path, Status: f.State.Status, Problem: f.State.Problem, OldestAt: f.State.OldestSnapshotAt}
 		if s := f.State.LastSnapshot; s != nil {
 			v.LastSnapshotAt, v.Files, v.SizeBytes = &s.Time, s.Files, s.SizeBytes
 			b.line("%s: %s, last snapshot %s (%d files, %s).", f.Path, f.State.Status, s.Time.UTC().Format(time.RFC3339), s.Files, humanBytes(s.SizeBytes))
@@ -142,6 +153,18 @@ func (t *tools) filesStatus(ctx context.Context, _ *sdk.CallToolRequest, in file
 			b.line("  Problem: %s", f.State.Problem)
 		}
 		out.Folders = append(out.Folders, v)
+	}
+	if len(info.Folders) > 0 {
+		var usable []string
+		for _, h := range info.RestoreHosts {
+			out.RestoreServers = append(out.RestoreServers, FilesRestoreServerView{Server: h.Hostname, ID: h.HostID, Usable: h.Usable, Reason: h.Reason})
+			if h.Usable {
+				usable = append(usable, h.Hostname)
+			}
+		}
+		if len(usable) > 0 {
+			b.line("If %s is lost, its folders can be restored onto: %s.", sc.name, strings.Join(usable, ", "))
+		}
 	}
 	if info.LastCheck != nil {
 		out.LastProof = info.LastCheck.Summary

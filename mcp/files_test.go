@@ -14,6 +14,28 @@ import (
 	"github.com/rowsafe/rowsafe/protocol"
 )
 
+func TestFilesStatusRestoreServers(t *testing.T) {
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(protocol.FilesInfo{HostID: "host_1", Host: protocol.FilesHost{Hostname: "old"},
+			Folders: []protocol.FilesFolderView{{FilesFolder: protocol.FilesFolder{ID: "ff_1", Path: "/srv/app"}}},
+			RestoreHosts: []protocol.FilesRestoreHost{{HostID: "host_2", Hostname: "new", Usable: true},
+				{HostID: "host_3", Hostname: "other", Reason: "It keeps its backups in other storage."}}})
+	}))
+	defer api.Close()
+	tl := &tools{c: client.New(api.URL, "rsk_test")}
+	res, out, err := tl.filesStatus(t.Context(), nil, filesStatusInput{Server: "old"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Folders[0].ID != "ff_1" || len(out.RestoreServers) != 2 || !out.RestoreServers[0].Usable || out.RestoreServers[1].Reason == "" {
+		t.Errorf("view: %+v", out)
+	}
+	if txt := res.Content[0].(*sdk.TextContent).Text; !strings.Contains(txt, "onto: new.") || !strings.Contains(txt, "to_host") {
+		t.Errorf("text:\n%s", txt)
+	}
+}
+
 // Guard: no tool, whatever its arguments, restores, deletes or changes
 // files or their settings. files_status only reads; backup_files only takes
 // snapshots (or runs the files Proof), which read the files.
