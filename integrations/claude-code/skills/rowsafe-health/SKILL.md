@@ -22,3 +22,7 @@ Use only the checks relevant to the question. Lead with the finding, timestamp a
 A finding alone grants no permission to change a database. When the user requests a fix, check its current availability, target and impact. Follow `rowsafe-safety` for risky operations. Confirm disruption, data loss or charges before acting. If allowed, use `apply_fix` with the returned finding and fix IDs. Otherwise point to the relevant dashboard action.
 
 Track queued work with `get_task`. Repeat the original check, compare before and after, and report remaining problems. A queued task or a failed check cannot establish success.
+
+## When Rowsafe can't do it
+
+If no tool, setting or document covers what the user needs, say so. Offer to tell the people who make Rowsafe: show the text, leave out names and secrets, and call `suggest_feature` once the user agrees. A failed task, a refused permission or a plan limit is not a missing feature.

@@ -46,6 +46,8 @@ const agentsHelp = `Running rowsafe from a script or an AI agent (Claude Code, C
          from an environment variable flag (--password-env, --source-env, --secret-env) or stdin.
 NAME     pass it, or set ROWSAFE_DATABASE, or run rowsafe init NAME in the project.
 Login    ROWSAFE_API_KEY (and ROWSAFE_URL) instead of rowsafe login; no account: rowsafe pulse postgres://...
+Missing  something Rowsafe can't do? Show your user the text, and once they agree:
+         rowsafe suggest "TITLE" --missing "what it should do" --yes (private; no names or secrets in it)
 
 ` + exitCodes + `
 

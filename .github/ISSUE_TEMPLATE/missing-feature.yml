@@ -1,0 +1,47 @@
+name: Missing feature
+description: Something you, or your AI agent, needed and Rowsafe doesn't do yet
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This page is public. Leave out server names, addresses, database and table names, passwords, keys and connection strings.
+        With a Rowsafe account you can send it privately instead: `rowsafe suggest`.
+  - type: textarea
+    id: missing
+    attributes:
+      label: What should Rowsafe do?
+      description: And what happened when you tried.
+    validations:
+      required: true
+  - type: textarea
+    id: goal
+    attributes:
+      label: What were you trying to get done?
+  - type: textarea
+    id: workaround
+    attributes:
+      label: What did you do instead?
+  - type: input
+    id: engine
+    attributes:
+      label: Database engine and version, if it matters
+      placeholder: PostgreSQL 18
+  - type: dropdown
+    id: author
+    attributes:
+      label: Who wrote this?
+      options:
+        - A person
+        - An AI agent, and its user agreed to post it
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before posting
+      options:
+        - label: I searched the open issues for the same thing.
+          required: true
+        - label: Nothing here names a real server, database, person or secret.
+          required: true
