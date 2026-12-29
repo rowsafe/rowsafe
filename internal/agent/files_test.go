@@ -330,3 +330,27 @@ func TestCheckInto(t *testing.T) {
 		t.Errorf("an empty folder: %v", err)
 	}
 }
+
+func TestFilesConfigFrom(t *testing.T) {
+	ok := protocol.FilesRestoreParams{Mode: protocol.FilesRestoreMissing, From: &protocol.FilesSource{HostID: "hst_1", FolderID: "fld_1", Path: "/srv/shop/uploads"}}
+	c, err := filesConfigFrom(protocol.DatabaseSpec{}, ok)
+	if err != nil || c.Stanza != "hst_1" || len(c.Folders) != 1 || c.Folders[0].Path != "/srv/shop/uploads" {
+		t.Fatalf("%+v %v", c, err)
+	}
+	if _, err := filesConfigFrom(protocol.DatabaseSpec{ID: "db_1"}, ok); err == nil {
+		t.Error("a database's folders were accepted")
+	}
+	for name, change := range map[string]func(*protocol.FilesRestoreParams){
+		"path in the server ID": func(p *protocol.FilesRestoreParams) { p.From.HostID = "../shop" },
+		"system folder":         func(p *protocol.FilesRestoreParams) { p.From.Path = "/etc/cron.d" },
+		"overwrite":             func(p *protocol.FilesRestoreParams) { p.Overwrite = true },
+		"whole folder":          func(p *protocol.FilesRestoreParams) { p.Mode = protocol.FilesRestoreFolder },
+	} {
+		p, from := ok, *ok.From
+		p.From = &from
+		change(&p)
+		if _, err := filesConfigFrom(protocol.DatabaseSpec{}, p); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+}

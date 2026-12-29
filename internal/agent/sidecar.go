@@ -24,24 +24,30 @@ const defaultSocketDir = "/var/run/postgresql"
 
 // uidHint explains which user the agent container must run as.
 func uidHint(uid int) string {
-	return fmt.Sprintf("the agent container must run as the postgres user of the PostgreSQL image, uid:gid 999:999 for the "+
-		"Debian-based postgres images and 70:70 for the Alpine ones (set `user: \"%d:%d\"` and use an agent image built with "+
-		"PG_UID/PG_GID to match; see https://rowsafe.sh/docs/guides/docker)", uid, uid)
+	return fmt.Sprintf("the agent container must run as the user PostgreSQL's container runs as, uid:gid 999:999 for the "+
+		"Debian-based postgres images, 70:70 for the Alpine ones, or the one in its own `user:` (set `user: \"%d:%d\"`; "+
+		"see https://rowsafe.sh/docs/guides/docker#run-as-another-user)", uid, uid)
 }
 
 // SidecarStartupCheck verifies, before the agent starts working, that the
-// container is set up the way docker-sidecar mode needs: it runs as a known
-// user and owns the WAL spool, and PostgreSQL's socket directory (if
-// mounted) belongs to the same uid.
+// container is set up the way docker-sidecar mode needs: it runs as a user
+// with a name (the image's, or one AdoptContainerUser gave it) and owns the
+// WAL spool, and PostgreSQL's socket directory (if mounted) belongs to the
+// same uid.
 func SidecarStartupCheck(cfg Config) error {
 	uid := os.Geteuid()
 	if uid == 0 {
 		return errors.New("refusing to run as root: " + uidHint(999))
 	}
-	if _, err := user.LookupId(strconv.Itoa(uid)); err != nil {
-		return fmt.Errorf("the agent runs as uid %d, which has no user in this image (drills need one): %s", uid, uidHint(uid))
+	if _, err := user.LookupId(strconv.Itoa(uid)); err != nil && !containerUserAdopted {
+		return fmt.Errorf("the agent runs as uid %d, which has no user in this image (drills need one), and the image has no "+
+			"libnss-wrapper to give it one: use the published agent image, or build it with PG_UID=%d and PG_GID=%d: %s",
+			uid, uid, os.Getegid(), uidHint(uid))
 	}
-	if info, err := os.Stat(defaultSocketDir); err == nil {
+	// With a uid of its own, PostgreSQL's container writes its socket into
+	// a directory that may still belong to the image's user: its data
+	// directory tells whether the uids match (sidecarPreflight).
+	if info, err := os.Stat(defaultSocketDir); err == nil && !containerUserAdopted {
 		if owner := fileUID(info); owner != uid && owner != 0 {
 			return fmt.Errorf("PostgreSQL's socket directory %s is owned by uid %d, but the agent runs as uid %d: %s",
 				defaultSocketDir, owner, uid, uidHint(owner))

@@ -95,6 +95,10 @@ const (
 	FilesMaxRetentionDays         = 400
 )
 
+// FeatureFilesFrom is in HeartbeatRequest.Features of agents that restore
+// another server's own folders onto their server (FilesRestoreParams.From).
+const FeatureFilesFrom = "files_from"
+
 // FilesHostStanza names the repository of a server's own folders in its
 // storage (<prefix>/<FilesHostStanza>/files): the host's ID, which never
 // matches a database's stanza (database names have no underscore).
@@ -321,6 +325,22 @@ type FilesRestoreParams struct {
 	// at or compare: the protected folder isn't touched. One folder only;
 	// modes missing and paths.
 	Into string `json:"into,omitempty"`
+	// From restores another server's own folder onto this one (a lost
+	// server; FeatureFilesFrom). No FolderIDs; modes missing and paths;
+	// never overwrites.
+	From *FilesSource `json:"from,omitempty"`
+}
+
+// FilesSource is a folder another server of the organization backed up as
+// its own (AddFilesFolder on a host). Reading it needs the same storage and
+// the same encryption passphrase as that server's.
+type FilesSource struct {
+	HostID   string `json:"host_id"`
+	FolderID string `json:"folder_id"`
+	// Path is where the files go on this server (the folder must exist and
+	// Rowsafe be allowed to write there; otherwise they wait in the agent's
+	// state directory).
+	Path string `json:"path"`
 }
 
 // FilesRestoreResult is the agent's report for a files_restore task.
@@ -531,6 +551,9 @@ type FilesInfo struct {
 	Kept          []FilesKept       `json:"kept,omitempty"`
 	ReportedAt    *time.Time        `json:"reported_at,omitempty"`
 	Tasks         []TaskView        `json:"tasks,omitempty"` // recent files tasks, newest first
+	// RestoreHosts are the organization's other servers this server's own
+	// folders can be restored onto (HostID set).
+	RestoreHosts []FilesRestoreHost `json:"restore_hosts,omitempty"`
 }
 
 // FilesSettings are a database's files settings as the API shows them.
@@ -554,6 +577,15 @@ type FilesHost struct {
 	CanPutBack     bool     `json:"can_put_back"`
 	AllowedRoots   []string `json:"allowed_roots,omitempty"`
 	Reason         string   `json:"reason,omitempty"`
+}
+
+// FilesRestoreHost is another server a server's own folders can be restored
+// onto (FilesRestoreRequest.ToHost); Reason says why not.
+type FilesRestoreHost struct {
+	HostID   string `json:"host_id"`
+	Hostname string `json:"hostname"`
+	Usable   bool   `json:"usable"`
+	Reason   string `json:"reason,omitempty"`
 }
 
 // FilesFolderView is a protected folder as the API shows it.
@@ -603,6 +635,12 @@ type FilesRestoreRequest struct {
 	// (FilesRestoreParams.Into); no confirmation needed, nothing live
 	// changes. On a server on its own for now.
 	Into string `json:"into,omitempty"`
+	// ToHost restores a server's own folder onto another server of the
+	// organization (its ID or hostname), at ToPath (default: the folder's
+	// own path). One folder; modes missing and paths; no overwrite. Confirm
+	// is the other server's hostname.
+	ToHost string `json:"to_host,omitempty"`
+	ToPath string `json:"to_path,omitempty"`
 }
 
 // FilesConfirmRequest confirms a files action with the database's name (a

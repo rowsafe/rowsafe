@@ -57,7 +57,10 @@ ARG PG_MAJOR=17
 # release when it updates the agent's container.
 ARG IMAGE_VARIANT=
 # Must match the postgres user of the PostgreSQL image: 999 in the Debian
-# images, 70 in the Alpine ones. The agent checks this at startup.
+# images, 70 in the Alpine ones. The agent checks this at startup. For a
+# PostgreSQL container with a `user:` of its own (10002:10002), run the agent
+# as that user too: it names the uid with libnss-wrapper
+# (internal/agent/container_user.go), so no image has to be built.
 ARG PG_UID=999
 ARG PG_GID=999
 # restic backs up the folders that go with a database (Files): the pinned
@@ -85,7 +88,7 @@ RUN set -eux; \
     echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt ${DEBIAN_SUITE}-pgdg main" \
       > /etc/apt/sources.list.d/pgdg.list; \
     apt-get update; \
-    apt-get install -y --no-install-recommends "postgresql-${PG_MAJOR}" pgbackrest bzip2; \
+    apt-get install -y --no-install-recommends "postgresql-${PG_MAJOR}" pgbackrest bzip2 libnss-wrapper; \
     case "${TARGETARCH:-$(dpkg --print-architecture)}" in \
       amd64) restic_sum="${RESTIC_SHA256_AMD64}"; restic_arch=amd64 ;; \
       arm64) restic_sum="${RESTIC_SHA256_ARM64}"; restic_arch=arm64 ;; \
@@ -113,12 +116,16 @@ RUN set -eux; \
 # PostgreSQL; a new, empty volume takes this directory's owner, so
 # PostgreSQL can write to it). /var/run/postgresql: PostgreSQL's socket (a
 # shared volume).
+# A container may run as any user (AdoptContainerUser): pgBackRest makes its
+# lock directory /tmp/pgbackrest itself, and its spool and log directories and
+# the agent's logs are open like /tmp, for the one user in the container.
 # /rowsafe-files: mount the volumes whose files go with the database here
 # (read-only is enough to back them up; see compose.example.yml).
 RUN install -d -o postgres -g postgres -m 0700 /var/lib/rowsafe /var/log/rowsafe /rowsafe-spool \
  && install -d -m 0755 /rowsafe-files \
  && install -d -o postgres -g postgres -m 2775 /var/run/postgresql \
- && install -d -o postgres -g postgres -m 0700 /tmp/pgbackrest
+ && rm -rf /tmp/pgbackrest \
+ && chmod 1777 /var/log/rowsafe /var/spool/pgbackrest /var/log/pgbackrest /var/lib/pgbackrest
 
 COPY --from=build /out/rowsafe-agent /usr/local/bin/rowsafe-agent
 # The rowsafe CLI, for a server without an account (ROWSAFE_URL=unix://...,
@@ -130,7 +137,10 @@ LABEL org.opencontainers.image.title="Rowsafe agent (PostgreSQL ${PG_MAJOR} side
       org.opencontainers.image.licenses="Apache-2.0" \
       sh.rowsafe.agent.variant="${IMAGE_VARIANT}"
 
+# HOME: what the image's own user has; set for a container that runs as another
+# uid (docker compose exec ... rowsafe keeps its settings there).
 ENV ROWSAFE_MODE=docker-sidecar \
+    HOME=/var/lib/rowsafe \
     ROWSAFE_STATE_DIR=/var/lib/rowsafe \
     ROWSAFE_CONFIG_DIR=/var/lib/rowsafe/pgbackrest \
     ROWSAFE_DRILL_DIR=/var/lib/rowsafe/drills \

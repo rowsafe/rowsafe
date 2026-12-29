@@ -57,7 +57,9 @@ services:
     # The name Rowsafe shows for this host: `rowsafe adopt app --host db-1`.
     hostname: db-1
     # The postgres user of the postgres image: 999:999 (Debian images),
-    # 70:70 (-alpine images). The agent checks this at startup.
+    # 70:70 (-alpine images). The agent checks this at startup. A PostgreSQL
+    # that runs as a user of its own (user: "10002:10002"): the same here; see
+    # https://rowsafe.sh/docs/guides/docker#run-as-another-user
     user: "999:999"
     restart: unless-stopped
     depends_on:
@@ -135,4 +137,6 @@ volumes:
 #   ROWSAFE_REPO_S3_KEY=...
 #   ROWSAFE_REPO_S3_KEY_SECRET=...
 #   ROWSAFE_REPO_CIPHER_PASS=...           # store it in your secret manager FIRST
+#   # Rowsafe Storage instead of your own bucket: leave out the four
+#   # ROWSAFE_REPO_S3_ lines above and set ROWSAFE_STORAGE=rowsafe.
 #   # ROWSAFE_PG_USER=app                  # if POSTGRES_USER is not postgres

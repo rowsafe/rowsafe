@@ -419,3 +419,64 @@ func TestFilesRestoreIntoIntegration(t *testing.T) {
 		t.Fatal("restored into a folder that isn't empty")
 	}
 }
+
+// A lost server's own folder, restored onto another server that has the same
+// storage and passphrase.
+func TestFilesRestoreFromAnotherServerIntegration(t *testing.T) {
+	f := newFilesFixture(t)
+	// The lost server backed it up as its own folder.
+	lost := protocol.FilesConfig{HostID: "hst_lost", Name: "old", Stanza: protocol.FilesHostStanza("hst_lost"),
+		Folders: []protocol.FilesFolder{f.folder}, IntervalMinutes: 15, RetentionDays: 30}
+	f.a.filesRuntime().setConfigs(nil, &lost, nil)
+	f.a.filesDue(t.Context())
+
+	// The new server protects nothing yet.
+	f.a.filesRuntime().setConfigs(nil, nil, nil)
+	dst := filepath.Join(t.TempDir(), "uploads")
+	if err := os.MkdirAll(filepath.Join(dst, "cvs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dst, "cvs/a.pdf"), []byte("already here"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	from := func(id, path string) protocol.FilesRestoreParams {
+		return protocol.FilesRestoreParams{RestoreID: id, From: &protocol.FilesSource{HostID: "hst_lost", FolderID: f.folder.ID, Path: path}}
+	}
+	run := func(p protocol.FilesRestoreParams) (*protocol.FilesRestoreResult, error) {
+		return f.a.filesRestore(t.Context(), protocol.DatabaseSpec{}, p, &taskLog{})
+	}
+	res, err := run(from("r1", dst))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fr := res.Folders[0]; fr.Restored != 2 || fr.Differ != 1 || fr.HeldDir != "" || fr.Path != dst {
+		t.Fatalf("%+v", fr)
+	}
+	for rel, want := range map[string]string{"cvs/a.pdf": "already here", "cvs/b c.pdf": "CV of Bob", "cvs/we*ird [1].pdf": "odd name"} {
+		if b, err := os.ReadFile(filepath.Join(dst, rel)); err != nil || string(b) != want {
+			t.Errorf("%s: %q %v", rel, b, err)
+		}
+	}
+
+	// A folder that isn't there: the files wait in the state directory.
+	res, err = run(from("r2", filepath.Join(dst, "nowhere")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fr := res.Folders[0]; fr.HeldDir == "" || !strings.Contains(fr.HeldReason, "doesn't exist on this server") {
+		t.Fatalf("%+v", fr)
+	} else if b, err := os.ReadFile(filepath.Join(fr.HeldDir, "cvs/a.pdf")); err != nil || string(b) != "CV of Ada" {
+		t.Errorf("held: %q %v", b, err)
+	}
+
+	// Another storage, then another passphrase: plain words, nothing written.
+	other := from("r3", dst)
+	other.From.HostID = "hst_other"
+	if _, err := run(other); err == nil || !strings.Contains(err.Error(), "same storage") {
+		t.Errorf("no such repository: %v", err)
+	}
+	f.a.filesRuntime().passOverride = "a different passphrase of 20+"
+	if _, err := run(from("r4", dst)); err == nil || !strings.Contains(err.Error(), "another encryption passphrase") {
+		t.Errorf("wrong passphrase: %v", err)
+	}
+}
