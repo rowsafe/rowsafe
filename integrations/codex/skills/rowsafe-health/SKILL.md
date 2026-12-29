@@ -31,3 +31,7 @@ A direct connection alone provides health checks. A configured local or SSH serv
 ## Fix and verify
 
 Explain the exact target, effect and risk before a requested change. Use the current findings from `database_health` or `rowsafe fix NAME`. Follow `rowsafe-safety` for risky operations. Confirm disruption, data loss or charges. Use the available `apply_fix` tool with the returned IDs or the authorized CLI fix for that target. Never switch credentials or targets to work around a refusal. Follow queued tasks to completion, then repeat the original check and report what improved and what remains.
+
+## When Rowsafe can't do it
+
+If no tool, setting or document covers what the user needs, say so. Offer to tell the people who make Rowsafe: show the text, leave out names and secrets, and call `suggest_feature` once the user agrees. A failed task, a refused permission or a plan limit is not a missing feature.

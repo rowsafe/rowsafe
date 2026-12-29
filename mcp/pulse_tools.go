@@ -248,7 +248,7 @@ func (t *tools) featureDB(ctx context.Context, ref, feature, what string) (d pro
 		return d, "", apiError(err)
 	}
 	if feature != "" && !protocol.EngineHas(d.Engine, feature) {
-		return d, fmt.Sprintf("%s is a %s database: Rowsafe doesn't offer %s for %s.", d.Name, engineName(d), what, engineName(d)), nil
+		return d, fmt.Sprintf("%s is a %s database: Rowsafe doesn't offer %s for %s.", d.Name, engineName(d), what, engineName(d)) + t.suggestHint(), nil
 	}
 	return d, "", nil
 }

@@ -77,6 +77,7 @@ Changes to production: you act as the person who connected you (who signed in wi
 - Settings: database_settings reads them; change_settings applies Rowsafe's recommendations (it saves a Mark first and can be undone). Never tell the user to edit config files or run ALTER SYSTEM / SET GLOBAL for what Rowsafe recommends, and never change the settings continuous backup relies on (PostgreSQL's archive_mode, archive_command, archive_timeout; MySQL's binary log; MongoDB's replica set).
 - Adoption: plan_adoption only plans; show the plan, then turn_on_backups applies it.
 - Without touching production, you may also: run_backup (type diff is the usual ad-hoc backup), run_drill, verify_database, update_schedule (confirm with the user before lowering retention_full: it deletes older backups), ack_alert, dismiss_recommendation, run_index_check, check_upgrade, rehearse_upgrade, run_security_check, extend_safe_copy, backup_files (with check: true it runs the files' restore test). None of them changes production's data or availability.
+- Something Rowsafe can't do: when no tool, setting or document covers what the user needs, say so, and offer to tell the people who make Rowsafe with suggest_feature (show the user the text first; no names or secrets in it).
 - Passwords (a safe copy's on the remote endpoint, database users') are set by people in the dashboard; they never pass through you. The one exception is create_app_database from a local rowsafe mcp: the password of a new database's own login is made on the user's machine for the app you are building, and Rowsafe only gets its verifier.
 
 Need a database for the app (Rowsafe Cloud: PostgreSQL that Rowsafe runs and protects, billed to the organization)?
@@ -115,7 +116,7 @@ This connection may act with the permissions of the person who connected it. req
 
 run_backup and run_drill start backups and restore tests. preview_migration tests a migration on a separate copy. get_task reports task completion and get_preview reports migration preview results. Starting a task does not establish that it succeeded.
 
-For a requested fix, use the current finding and fix IDs with apply_fix after confirming impact. For other changes inspect describe_change first. Track any queued work with get_task, then repeat the original check and report what changed. If refused, explain the reason and stop. For Rowsafe Cloud check list_cloud_servers and cloud_catalog before proposing a region, size and price. Database login and safe copy passwords are set in the dashboard.`
+For a requested fix, use the current finding and fix IDs with apply_fix after confirming impact. For other changes inspect describe_change first. Track any queued work with get_task, then repeat the original check and report what changed. If refused, explain the reason and stop. If Rowsafe has no way to do what the user needs, suggest_feature tells its makers, after the user agrees to the text. For Rowsafe Cloud check list_cloud_servers and cloud_catalog before proposing a region, size and price. Database login and safe copy passwords are set in the dashboard.`
 	} else if opts.AllowRestorePoints {
 		text += `
 
@@ -166,6 +167,7 @@ func NewServer(c *client.Client, opts Options) *sdk.Server {
 		t.addActionTools(s)        // never change production (action_tools.go)
 		t.addApprovalWriteTools(s) // request_change and the direct change tools
 		t.addAppDatabaseTool(s)    // create_app_database (app_database_tools.go)
+		t.addSuggestTool(s)        // suggest_feature (suggest_tools.go)
 	}
 	if opts.AllowWrites || opts.AllowRestorePoints {
 		t.addSafetyWriteTools(s)

@@ -482,6 +482,10 @@ Admin
   rowsafe api-keys revoke ID
   rowsafe audit [--limit N]                  who changed what, newest first
 
+Something Rowsafe can't do yet: tell the people who make it (private, needs an account)
+  rowsafe suggest TITLE --missing TEXT [--goal TEXT] [--workaround TEXT] [--area A] [--engine E] [--yes] [--json]
+                                             no passwords, names or addresses in it; it shows the text and asks first
+
 Usage counts: off unless you turn them on; nothing is sent by default
   rowsafe telemetry status [--json]          on or off, and exactly what would be sent after each command
   rowsafe telemetry on                       send anonymous counts of the commands you run: names from this
@@ -679,6 +683,8 @@ func dispatch(ctx context.Context, args []string) error {
 		return tipsCmd(rest)
 	case "telemetry":
 		return telemetryCmd(rest)
+	case "suggest":
+		return suggestCmd(ctx, rest) // suggest.go
 	case "whoami":
 		return whoami(ctx, rest)
 	case "guard":

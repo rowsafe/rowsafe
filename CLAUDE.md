@@ -67,6 +67,8 @@ proprietary (api.rowsafe.sh, app.rowsafe.sh).
   `list_approvals` still work, unlisted: `toolAliases`). `server.json` is the MCP Registry entry
   (`sh.rowsafe/rowsafe`): release.yml's `mcp-registry` job publishes it at each tag's version
   (`scripts/publish-mcp-registry.sh`, secret `MCP_REGISTRY_PRIVATE_KEY`, the DNS key of rowsafe.sh).
+  `suggest_feature` (and `rowsafe suggest`; `protocol/suggestion.go`) tells Rowsafe privately about a
+  missing feature, only once the user agreed to the text; anything that looks like a secret is refused.
 - `scripts/install.sh`: the installer served at `curl -fsSL https://rowsafe.sh | sudo sh -s rse_...`
   (guided storage setup, finds PostgreSQL, plan → yes → apply, optional restart).
   `scripts/rowsafe-pg-restart`: the only root component (a sandboxed systemd path/service pair that
