@@ -1000,6 +1000,9 @@ func (st *state) restoreParams(dbID, confirm string, sc *filesScope, req protoco
 		}
 		p.Into, p.Overwrite = into, false
 	}
+	if req.ToHost != "" || req.ToPath != "" {
+		return p, bad("restoring onto another server needs a Rowsafe account: this server only knows itself")
+	}
 	if !p.Preview && p.Into == "" && req.Confirm != confirm {
 		return p, errf(http.StatusBadRequest, "confirm with the name: %s", confirm)
 	}

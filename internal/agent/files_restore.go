@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -79,7 +80,13 @@ func (a *Agent) filesRestore(ctx context.Context, db protocol.DatabaseSpec, p pr
 	default:
 		return nil, fmt.Errorf("unknown restore mode %q", p.Mode)
 	}
-	c, err := a.filesConfigFor(ctx, db)
+	var c protocol.FilesConfig
+	var err error
+	if p.From != nil {
+		c, err = filesConfigFrom(db, p)
+	} else {
+		c, err = a.filesConfigFor(ctx, db)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -142,6 +149,44 @@ func (a *Agent) filesRestore(ctx context.Context, db protocol.DatabaseSpec, p pr
 	return res, nil
 }
 
+// filesHostIDRE is a server's ID: it becomes part of a storage path.
+var filesHostIDRE = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
+// filesConfigFrom is the one folder of another server that p.From names, at
+// the path it goes to here. Reading that server's repository needs the same
+// storage and passphrase as it had.
+func filesConfigFrom(db protocol.DatabaseSpec, p protocol.FilesRestoreParams) (protocol.FilesConfig, error) {
+	f := *p.From
+	switch {
+	case db.ID != "":
+		return protocol.FilesConfig{}, errors.New("restoring from another server works for a server's own folders")
+	case !filesHostIDRE.MatchString(f.HostID) || !filesHostIDRE.MatchString(f.FolderID):
+		return protocol.FilesConfig{}, errors.New("invalid server or folder to restore from")
+	case p.Mode != protocol.FilesRestoreMissing && p.Mode != protocol.FilesRestorePaths:
+		return protocol.FilesConfig{}, errors.New("restoring from another server brings back missing files or chosen paths")
+	case p.Overwrite || p.Into != "" || len(p.FolderIDs) > 0:
+		return protocol.FilesConfig{}, errors.New("restoring from another server never overwrites files, and takes one folder and the path it goes to")
+	}
+	dst, err := CleanFolderPath(f.Path)
+	if err != nil {
+		return protocol.FilesConfig{}, err
+	}
+	return protocol.FilesConfig{HostID: f.HostID, Stanza: protocol.FilesHostStanza(f.HostID),
+		Folders: []protocol.FilesFolder{{ID: f.FolderID, Path: dst}}}, nil
+}
+
+// fromError puts why another server's files can't be read in plain words.
+func fromError(err error) error {
+	switch resticCode(err) {
+	case resticExitNoRepo:
+		return errors.New("no files backup of that server was found in this server's backup storage: both must use the same storage")
+	case resticExitBadPass:
+		return errors.New("that server's files were backed up with another encryption passphrase: " +
+			"this server must be set up with the same one (ROWSAFE_REPO_CIPHER_PASS)")
+	}
+	return err
+}
+
 // restoreFolder restores one folder.
 func (a *Agent) restoreFolder(ctx context.Context, c protocol.FilesConfig, fo protocol.FilesFolder, p protocol.FilesRestoreParams,
 	refs []string, tl *taskLog) (*protocol.FilesFolderRestore, error) {
@@ -152,6 +197,11 @@ func (a *Agent) restoreFolder(ctx context.Context, c protocol.FilesConfig, fo pr
 	r, err := a.newRestic(c.Stanza)
 	if err != nil {
 		return nil, err
+	}
+	if p.From != nil {
+		if _, err := r.run(ctx, nil, "cat", "config", "--no-lock"); err != nil {
+			return nil, fromError(err)
+		}
 	}
 	snap, err := pickSnapshot(ctx, r, fo.ID, p.Target)
 	if err != nil {
@@ -769,7 +819,9 @@ func (a *Agent) placeFiles(ctx context.Context, fo protocol.FilesFolder, tree st
 		return "", "", err
 	}
 	reason := "Rowsafe may only read " + fo.Path + ", so it restored the files next to it, in " + held + "."
-	if a.cfg.Sidecar() {
+	if _, err := os.Stat(fo.Path); errors.Is(err, fs.ErrNotExist) {
+		reason = fo.Path + " doesn't exist on this server, so the files were restored into " + held + "."
+	} else if a.cfg.Sidecar() {
 		reason = "The volume is mounted read-only into the Rowsafe agent container, so the files were restored into the agent's state volume, in " + held + "."
 	}
 	tl.Printf("%s", reason)

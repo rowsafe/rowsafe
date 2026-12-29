@@ -512,6 +512,7 @@ func (a *Agent) heartbeatLoop(ctx context.Context) {
 		if full {
 			req.Features = append(req.Features,
 				protocol.FeatureQuickSnapshots, // snapshots every few minutes for OpenSearch, Qdrant and Meilisearch (protocol/snapshots.go)
+				protocol.FeatureFilesFrom,      // files_restore.go: another server's own folders restored onto this one
 				protocol.FeatureForkOwnRepo,    // fork_restore.go: a lost source's backups read with this server's own storage
 				protocol.FeatureForkVerify,     // fork_verify.go: restore tests of other servers' databases
 				protocol.FeatureSnapshotMove)   // Take it with you for OpenSearch, Qdrant and Meilisearch (snapshot_move.go)

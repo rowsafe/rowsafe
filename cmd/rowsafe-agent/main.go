@@ -185,6 +185,11 @@ func run(ctx context.Context) error {
 	if err := cfg.ValidateRepo(); err != nil {
 		return err
 	}
+	// A container that runs as a uid of its own gets a name for it before
+	// anything is started (internal/agent/container_user.go).
+	if err := agent.AdoptContainerUser(cfg); err != nil {
+		return err
+	}
 	logger := slog.New(slog.NewJSONHandler(logOutput(cfg), nil)) // Windows: a log file too (platform_windows.go)
 	logger.Info("rowsafe-agent starting", "version", agent.Version, "control_url", cfg.ControlURL, "mode", cfg.Mode, "platform", release.Platform())
 	err = agent.New(cfg, logger).Run(ctx)

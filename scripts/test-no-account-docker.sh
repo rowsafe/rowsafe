@@ -18,6 +18,8 @@
 #   connect the container to the dashboard yet.
 #
 # Usage: sh scripts/test-no-account-docker.sh   (needs Docker, ~8 min the first time)
+#   ROWSAFE_TEST_USER=10002:10002: the same with both containers running as a
+#   user of their own, which neither image has.
 
 set -eu
 # The MinIO test image (built once from source: scripts/minio).
@@ -121,10 +123,12 @@ ROWSAFE_POLL_INTERVAL=2s
 EOF
 chmod 0644 "$W/rowsafe.env" # the test's own throwaway secrets; read by Docker
 umask 022
+want_user=${ROWSAFE_TEST_USER:-999:999}
 cat >"$W/compose.override.yml" <<EOF
 services:
   rowsafe:
     image: $image
+    user: "$want_user"
     depends_on:
       - minio
     volumes:
@@ -148,6 +152,42 @@ services:
       POSTGRES_PASSWORD: $pw
 EOF
 export POSTGRES_PASSWORD="$pw"
+if [ -n "${ROWSAFE_TEST_USER:-}" ]; then
+  # As documented: both services run as the user, and the new volumes are
+  # given to it once. nocopy: Docker would give a volume that is still empty
+  # back to the image's own user each time a container is created with it.
+  cat >"$W/user.yml" <<EOF
+services:
+  postgres:
+    user: "$want_user"
+    volumes:
+      - pgdata:/var/lib/postgresql/data:nocopy
+      - pgsocket:/var/run/postgresql:nocopy
+      - rowsafe-spool:/rowsafe-spool:nocopy
+  rowsafe:
+    volumes:
+      - pgdata:/var/lib/postgresql/data:ro,nocopy
+      - pgsocket:/var/run/postgresql:nocopy
+      - rowsafe-spool:/rowsafe-spool:nocopy
+      - rowsafe-state:/var/lib/rowsafe:nocopy
+  rowsafe-volumes:
+    image: $image
+    user: "0:0"
+    entrypoint: ["chown", "$want_user", "/pgdata", "/var/run/postgresql", "/rowsafe-spool", "/var/lib/rowsafe"]
+    network_mode: none
+    volumes:
+      - pgdata:/pgdata
+      - pgsocket:/var/run/postgresql
+      - rowsafe-spool:/rowsafe-spool
+      - rowsafe-state:/var/lib/rowsafe
+EOF
+  dc() { docker compose --project-directory "$W" -p "$name" -f "$W/compose.yml" -f "$W/compose.override.yml" -f "$W/user.yml" "$@"; }
+  psql_pg() { dc exec -T postgres psql -U postgres -qAtX -v ON_ERROR_STOP=1 "$@"; }
+  # Without that step the agent says what to do instead of failing later.
+  dc run --rm --no-deps -T rowsafe >"$W/unowned.out" 2>&1 && fail "the agent started on volumes of another uid"
+  grep -q "run-as-another-user" "$W/unowned.out" || { cat "$W/unowned.out"; fail "no hint about the volumes' owner"; }
+  dc run --rm -T rowsafe-volumes || fail "giving the volumes to $want_user"
+fi
 
 dc up -d minio hook postgres other >/dev/null 2>&1 || { dc up -d minio hook postgres other; fail "starting the services"; }
 until_ok 60 "MinIO has the bucket" dc exec -T minio sh -c \
@@ -161,7 +201,7 @@ before=$(started)
 
 dc up -d rowsafe >/dev/null 2>&1 || { dc up -d rowsafe; fail "starting rowsafe"; }
 until_ok 60 "Rowsafe's control plane listens in its container" dc exec -T rowsafe test -S /var/lib/rowsafe/control.sock
-[ "$(dc exec -T rowsafe id -u):$(dc exec -T rowsafe id -g)" = 999:999 ] || fail "the rowsafe container doesn't run as 999:999"
+[ "$(dc exec -T rowsafe id -u):$(dc exec -T rowsafe id -g)" = "$want_user" ] || fail "the rowsafe container doesn't run as $want_user"
 until_ok 60 "the agent enrolled with its own control plane" rs ls
 
 # rowsafe add with the compose service's connection string: saved, the
@@ -174,7 +214,7 @@ grep -q "docker compose restart" "$W/add.out" || fail "rowsafe add didn't say to
 ! grep -q "sudo" "$W/add.out" || fail "rowsafe add in the container says sudo"
 rs ls | tee "$W/ls.out"
 grep -q "shop" "$W/ls.out" || fail "rowsafe ls doesn't show shop"
-dc exec -T -u postgres postgres grep -q "/rowsafe-spool/shop" /var/lib/postgresql/data/postgresql.auto.conf ||
+dc exec -T -u "$want_user" postgres grep -q "/rowsafe-spool/shop" /var/lib/postgresql/data/postgresql.auto.conf ||
   fail "archive_command isn't the spool's (ALTER SYSTEM)"
 # Adding it again finds it, and another server isn't taken for this one.
 rs add shop "postgres://postgres:$pw@postgres:5432/shop" --yes | grep -q "protected on this server" || fail "rowsafe add twice"
@@ -222,7 +262,7 @@ rs tasks shop --type rewind_copy --json >"$W/copy.json" || fail "the copy's task
 copy_sock=$(grep -o '"socket_dir": *"[^"]*"' "$W/copy.json" | head -1 | sed 's/.*: *"\(.*\)"/\1/')
 copy_port=$(grep -o '"port": *[0-9]*' "$W/copy.json" | head -1 | sed 's/.*: *//')
 [ -n "$copy_sock" ] && [ -n "$copy_port" ] || { cat "$W/copy.json"; fail "where the copy listens"; }
-n=$(dc exec -T rowsafe psql -qAtX -h "$copy_sock" -p "$copy_port" -d shop -c 'SELECT count(*) FROM orders') ||
+n=$(dc exec -T rowsafe psql -U postgres -qAtX -h "$copy_sock" -p "$copy_port" -d shop -c 'SELECT count(*) FROM orders') ||
   fail "reading the copy"
 [ "$n" = 5 ] || fail "the copy has $n orders, want 5 (as at the Mark)"
 [ "$(psql_shop -c 'SELECT count(*) FROM orders')" = 2 ] || fail "restoring a copy changed production"
